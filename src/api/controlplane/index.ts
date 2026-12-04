@@ -7,7 +7,6 @@
 import { AuthApi } from "./auth.gen.js";
 import { ImagesApi } from "./images.gen.js";
 import { MetrosApi } from "./metros.gen.js";
-import { NodeActivationServiceApi } from "./node-activation-service.gen.js";
 import { NodeServiceApi } from "./node-service.gen.js";
 
 import type { ApiClientConfig } from "../../core/http.js";
@@ -35,15 +34,12 @@ export class ControlPlaneApi {
   readonly metros: MetrosApi;
   /** Self-hosted node management. */
   readonly nodes: NodeServiceApi;
-  /** Node activation. */
-  readonly nodeActivation: NodeActivationServiceApi;
 
   constructor(config: ApiClientConfig) {
     this.auth = new AuthApi(config);
     this.images = new ImagesApi(config);
     this.metros = new MetrosApi(config);
     this.nodes = new NodeServiceApi(config);
-    this.nodeActivation = new NodeActivationServiceApi(config);
   }
 }
 

@@ -121,7 +121,7 @@ export interface CheckAuthorizationResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -133,10 +133,9 @@ export interface CheckAuthorizationResponse {
    */
   errors?: ResponseError[];
   /**
-   * The operation time in microseconds.  This is the time it took to process
-   * the request and generate the response.
+   * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface CheckAuthorizationResponseData {
@@ -195,7 +194,7 @@ export interface DestroyNodeResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -209,7 +208,7 @@ export interface DestroyNodeResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface DestroyNodeResponseData {
@@ -229,7 +228,7 @@ export interface GetAuthorizationResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -241,10 +240,9 @@ export interface GetAuthorizationResponse {
    */
   errors?: ResponseError[];
   /**
-   * The operation time in microseconds.  This is the time it took to process
-   * the request and generate the response.
+   * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface GetAuthorizationResponseData {
@@ -264,6 +262,10 @@ export interface GetAuthorizationResponseData {
    * The UUID of the organization the token is associated with.
    */
   organization_uuid: string;
+  /**
+   * The permissions of the organization that are not revoked.
+   */
+  permissions: string[];
 }
 
 export interface Image {
@@ -296,13 +298,17 @@ export interface ImageTag {
   push_time: string;
 }
 
+/**
+ * Standard response envelope wrapping all API responses.
+ */
+
 export interface ListImagesResponse {
   /**
    * The status of the response.
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -314,10 +320,9 @@ export interface ListImagesResponse {
    */
   errors?: ResponseError[];
   /**
-   * The operation time in microseconds.  This is the time it took to process
-   * the request and generate the response.
+   * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface ListImagesResponseData {
@@ -337,7 +342,7 @@ export interface ListMachineTypesResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -351,7 +356,7 @@ export interface ListMachineTypesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface ListMachineTypesResponseData {
@@ -361,13 +366,17 @@ export interface ListMachineTypesResponseData {
   machine_types?: MachineType[];
 }
 
+/**
+ * Standard response envelope wrapping all API responses.
+ */
+
 export interface ListMetroResponse {
   /**
    * The status of the response.
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -379,10 +388,9 @@ export interface ListMetroResponse {
    */
   errors?: ResponseError[];
   /**
-   * The operation time in microseconds.  This is the time it took to process
-   * the request and generate the response.
+   * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface ListMetroResponseData {
@@ -402,7 +410,7 @@ export interface ListNodesResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -416,7 +424,7 @@ export interface ListNodesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface ListNodesResponseData {
@@ -440,7 +448,7 @@ export interface ListRegionsResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -454,7 +462,7 @@ export interface ListRegionsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface ListRegionsResponseData {
@@ -533,10 +541,10 @@ export type MutableNodeOperation = "set" | "add" | "del";
  * The mutable properties of a node which can be updated.
  */
 
-export type MutableNodeProperty = "tags" | "delete_lock" | "ssh_keys";
+export type MutableNodeProperty = "tags" | "delete_lock" | "ssh_keys" | "api_endpoint";
 
 /**
- * An identifier for a resource.  Either a name or a UUID.
+ * An identifier for a node.  Either a name or a UUID.
  */
 
 export interface NameOrUUID {
@@ -548,6 +556,11 @@ export interface NameOrUUID {
    * The name of the resource.
    */
   name?: string;
+  /**
+   * (Only applies when using global control plane).
+   * The metro of the resource.
+   */
+  metro?: string;
 }
 
 /**
@@ -659,99 +672,6 @@ export interface Node {
 }
 
 /**
- * The request message for certificate activation.
- */
-
-export interface NodeActivateRequest {
-  /**
-   * The certificate signing request (CSR) for the license which is base64
-   * encoded.
-   */
-  csr: string;
-  /**
-   * An opaque secret for first-time activation. On renewal (where the node's
-   * public key is already known), this field is omitted and the CSR
-   * self-signature is used as proof of key possession.
-   */
-  secret?: string;
-  /**
-   * The serial number of the last issued certificate.
-   */
-  serial?: string;
-}
-
-/**
- * The response message for certificate activation.
- */
-
-export interface NodeActivateResponse {
-  /**
-   * The status of the response.
-   */
-  status: ResponseStatus;
-  /**
-   * / An optional message providing additional information about the response.
-   */
-  message?: string;
-  /**
-   * The response data for this request.
-   */
-  data?: NodeActivateResponseData;
-  /**
-   * A list of errors which may have occurred during the request.
-   */
-  errors?: ResponseError[];
-  /**
-   * The operation time in microseconds.
-   */
-  op_time_us: number;
-}
-
-export interface NodeActivateResponseData {
-  /**
-   * The issued license certificate in base64 URL encoded PEM format.
-   */
-  license: string;
-}
-
-/**
- * The request message for license deactivation. The caller is identified by
- * an HTTP message signature (RFC 9421) made with the node's stable private
- * key, the same mechanism used by the private node-facing APIs (e.g.
- * NodeHeartbeat) -- not by any field in this message.
- */
-
-export interface NodeDeactivateRequest {
-  /**
-   * The serial number of the last issued certificate.
-   */
-  serial: string;
-}
-
-/**
- * The response message for license deactivation.
- */
-
-export interface NodeDeactivateResponse {
-  /**
-   * The status of the response.
-   */
-  status: ResponseStatus;
-  /**
-   * An optional message providing additional information about the response.
-   */
-  message?: string;
-  /**
-   * A list of errors which may have occurred during the request.
-   */
-  errors?: ResponseError[];
-  /**
-   * The operation time in microseconds.
-   */
-  op_time_us: number;
-}
-
-/**
  * NodeState defines the provisioning lifecycle state of a machine which will
  * run the Unikraft Cloud Platform.
  */
@@ -822,7 +742,7 @@ export interface ProvisionNodeResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -836,7 +756,7 @@ export interface ProvisionNodeResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface ProvisionNodeResponseData {
@@ -930,7 +850,7 @@ export interface RequestSigninResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -942,10 +862,9 @@ export interface RequestSigninResponse {
    */
   errors?: ResponseError[];
   /**
-   * The operation time in microseconds.  This is the time it took to process
-   * the request and generate the response.
+   * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface RequestSigninResponseData {
@@ -958,6 +877,22 @@ export interface RequestSigninResponseData {
    * request in the system.
    */
   request_id: string;
+}
+
+/**
+ * SSHKey represents an SSH public key for authentication.
+ */
+
+export interface SSHKey {
+  /**
+   * A name or label for this SSH key.
+   */
+  name: string;
+  /**
+   * The SSH public key in OpenSSH format (e.g., "ssh-rsa AAAA... user@host"
+   * or "ssh-ed25519 AAAA... user@host").
+   */
+  public_key: string;
 }
 
 /**
@@ -978,22 +913,6 @@ export interface ResponseError {
 export type ResponseStatus = "success" | "error" | "partial_success";
 
 /**
- * SSHKey represents an SSH public key for authentication.
- */
-
-export interface SSHKey {
-  /**
-   * A name or label for this SSH key.
-   */
-  name: string;
-  /**
-   * The SSH public key in OpenSSH format (e.g., "ssh-rsa AAAA... user@host"
-   * or "ssh-ed25519 AAAA... user@host").
-   */
-  public_key: string;
-}
-
-/**
  * UpdateNodePayload contains the changes to apply to a node.
  */
 
@@ -1011,6 +930,7 @@ export interface UpdateNodePayload {
    * - TAGS: google.protobuf.Struct with key-value pairs
    * - DELETE_LOCK: google.protobuf.Value with boolean
    * - SSH_KEYS: google.protobuf.ListValue with SSHKey objects
+   * - API_ENDPOINT: the URL as plain text
    */
   value?: string;
 }
@@ -1025,7 +945,7 @@ export interface UpdateNodesResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -1039,7 +959,7 @@ export interface UpdateNodesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface UpdateNodesResponseData {
@@ -1059,7 +979,7 @@ export interface WaitNodesResponse {
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the response.
+   * An optional message providing additional information about the status.
    */
   message?: string;
   /**
@@ -1073,7 +993,7 @@ export interface WaitNodesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 export interface WaitNodesResponseData {
