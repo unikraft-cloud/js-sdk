@@ -8,7 +8,9 @@ import type * as models from "./models.gen.js";
  */
 export class AuthApi extends ApiClient {
   /**
-   * Check Authorization of Sign-In Request
+   * Check the authorization status of a request.  The responses are streamed
+   * back to the client, indicating whether the signin request is authorized or
+   * not.
    */
   checkAuthorization(
     params: {
@@ -26,7 +28,7 @@ export class AuthApi extends ApiClient {
   }
 
   /**
-   * Get Authorization Status
+   * Get authorization details for a token.
    */
   getAuthorization(params: CallOptions = {}): Promise<models.GetAuthorizationResponse> {
     return this.request<models.GetAuthorizationResponse>(
@@ -39,7 +41,8 @@ export class AuthApi extends ApiClient {
   }
 
   /**
-   * Request Sign-In
+   * Initiate the sign-in process and return an authorization URL.  The user
+   * should be redirected to this URL to complete the sign-in.
    */
   requestSignin(
     params: {

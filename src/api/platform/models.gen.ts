@@ -348,7 +348,7 @@ export interface CreateAutoscaleConfigurationPolicyResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -450,7 +450,7 @@ export interface CreateAutoscaleConfigurationsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -513,7 +513,7 @@ export interface DeleteAutoscaleConfigurationPolicyResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -567,7 +567,7 @@ export interface DeleteAutoscaleConfigurationsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -652,7 +652,7 @@ export interface GetAutoscaleConfigurationPolicyResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -710,7 +710,7 @@ export interface GetAutoscaleConfigurationsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1045,7 +1045,7 @@ export interface CreateCertificateResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1081,7 +1081,7 @@ export interface DeleteCertificatesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1149,7 +1149,7 @@ export interface GetCertificatesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1231,7 +1231,7 @@ export interface UpdateCertificatesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1376,7 +1376,7 @@ export interface GetImagesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1539,7 +1539,7 @@ export interface PinImagesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1644,7 +1644,7 @@ export interface UnpinImagesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1711,7 +1711,7 @@ export interface AbortInstanceMigrationsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1790,7 +1790,7 @@ export interface AcceptInstanceMigrationsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -1931,7 +1931,7 @@ export interface CreateCheckpointInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -2519,7 +2519,7 @@ export interface CreateInstanceResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -2618,7 +2618,7 @@ export interface CreateTemplateInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -2690,7 +2690,7 @@ export interface DeleteCheckpointInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -2824,7 +2824,7 @@ export interface DeleteInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -2896,7 +2896,7 @@ export interface DeleteTemplateInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -2964,7 +2964,7 @@ export interface GetCheckpointHistoryResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -3039,7 +3039,7 @@ export interface GetCheckpointInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -3114,7 +3114,7 @@ export interface GetInstancesLogsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -3225,7 +3225,7 @@ export interface GetInstancesMetricsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -3362,7 +3362,7 @@ export interface GetInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -3398,7 +3398,7 @@ export interface GetTemplateInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -4561,7 +4561,7 @@ export interface MigrateInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -4881,7 +4881,7 @@ export interface StartInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -5049,7 +5049,7 @@ export interface StopInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -5158,7 +5158,7 @@ export interface SuspendInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -5310,7 +5310,7 @@ export interface UpdateCheckpointInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -5494,7 +5494,7 @@ export interface UpdateInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -5630,7 +5630,7 @@ export interface UpdateTemplateInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -5778,7 +5778,7 @@ export interface WaitInstancesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -5874,7 +5874,7 @@ export interface HealthzResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -6036,7 +6036,7 @@ export interface CreateServiceGroupResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -6072,7 +6072,7 @@ export interface DeleteServiceGroupsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -6163,7 +6163,7 @@ export interface GetServiceGroupsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -6489,7 +6489,7 @@ export interface UpdateServiceGroupsResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -6634,7 +6634,7 @@ export interface QuotasResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -6721,7 +6721,7 @@ export interface ResumeUsersResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -6884,7 +6884,7 @@ export interface SuspendUsersResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7070,7 +7070,7 @@ export interface AttachVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7188,7 +7188,7 @@ export interface CloneVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7259,7 +7259,7 @@ export interface CreateTemplateVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7360,7 +7360,7 @@ export interface CreateVolumeResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7432,7 +7432,7 @@ export interface DeleteTemplateVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7500,7 +7500,7 @@ export interface DeleteVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7596,7 +7596,7 @@ export interface DetachVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7664,7 +7664,7 @@ export interface GetTemplateVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7700,7 +7700,7 @@ export interface GetVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -7852,7 +7852,7 @@ export interface UpdateTemplateVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
@@ -8016,7 +8016,7 @@ export interface UpdateVolumesResponse {
   /**
    * The operation time in microseconds.
    */
-  op_time_us: number;
+  op_time_us?: number;
 }
 
 /**
