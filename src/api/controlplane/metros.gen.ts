@@ -8,7 +8,7 @@ import type * as models from "./models.gen.js";
  */
 export class MetrosApi extends ApiClient {
   /**
-   * Get Metros
+   * ListMetros lists all available metros.
    */
   listMetros(params: CallOptions = {}): Promise<models.ListMetroResponse> {
     return this.request<models.ListMetroResponse>(

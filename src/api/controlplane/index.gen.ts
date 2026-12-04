@@ -6,5 +6,4 @@ export * as models from "./models.gen.js";
 export { AuthApi } from "./auth.gen.js";
 export { ImagesApi } from "./images.gen.js";
 export { MetrosApi } from "./metros.gen.js";
-export { NodeActivationServiceApi } from "./node-activation-service.gen.js";
 export { NodeServiceApi } from "./node-service.gen.js";

@@ -8,7 +8,7 @@ import type * as models from "./models.gen.js";
  */
 export class ImagesApi extends ApiClient {
   /**
-   * List Images
+   * ListImages lists all images for the authenticated user.
    */
   listImages(
     params: {

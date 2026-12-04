@@ -40,7 +40,8 @@ generate: ## Regenerate the platform and control-plane plumbing clients.
 		-i $(CONTROLPLANE_SPEC) \
 		-o $(OUTPUT)/controlplane \
 		-t $(TEMPLATES) \
-		-v package=api
+		-v package=api \
+		--namespace-flatten=strip
 	$(MAKE) fmt
 
 .PHONY: fmt
