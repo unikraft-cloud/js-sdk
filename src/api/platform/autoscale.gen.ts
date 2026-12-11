@@ -32,7 +32,7 @@ export class AutoscaleApi extends ApiClient {
   createAutoscaleConfigurationPolicy(
     uuid: string,
     params: {
-      body: models.CreateAutoscaleConfigurationPolicyRequest;
+      body: models.CreateAutoscaleConfigurationPolicyRequest[];
     } & CallOptions,
   ): Promise<models.CreateAutoscaleConfigurationPolicyResponse> {
     return this.request<models.CreateAutoscaleConfigurationPolicyResponse>(
@@ -69,13 +69,17 @@ export class AutoscaleApi extends ApiClient {
   deleteAutoscaleConfigurationPolicies(
     uuid: string,
     params: {
-      body: models.DeletePolicyRequest;
-    } & CallOptions,
+      name?: string[];
+      body?: models.DeletePolicyRequest[];
+    } & CallOptions = {},
   ): Promise<models.DeleteAutoscaleConfigurationPolicyResponse> {
     return this.request<models.DeleteAutoscaleConfigurationPolicyResponse>(
       {
         method: "DELETE",
         path: `/v1/services/${uuid}/autoscale/policies`,
+        query: {
+          name: params["name"],
+        },
         body: params.body,
       },
       params,
@@ -134,16 +138,21 @@ export class AutoscaleApi extends ApiClient {
   }
 
   /**
-   * List Autoscale Configuration Policies
+   * Get Autoscale Configuration Policies
    */
   getAutoscaleConfigurationPolicies(
     uuid: string,
-    params: CallOptions = {},
+    params: {
+      name?: string[];
+    } & CallOptions = {},
   ): Promise<models.GetAutoscaleConfigurationPolicyResponse> {
     return this.request<models.GetAutoscaleConfigurationPolicyResponse>(
       {
         method: "GET",
         path: `/v1/services/${uuid}/autoscale/policies`,
+        query: {
+          name: params["name"],
+        },
       },
       params,
     );
