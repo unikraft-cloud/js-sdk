@@ -1517,9 +1517,17 @@ export interface Image {
    */
   size_in_bytes: number;
   /**
-   * Command-line arguments for the image.
+   * Command-line arguments for the image: the `Cmd` of its config.
    */
   args?: string[];
+  /**
+   * The entrypoint of the image: the `Entrypoint` of its config.
+   */
+  entrypoint?: string[];
+  /**
+   * The working directory of the image: the `WorkingDir` of its config.
+   */
+  workdir?: string;
   /**
    * Environment variables for the image.
    */
@@ -2105,9 +2113,25 @@ export interface CreateInstanceRequest {
    */
   image?: string | ImageSpec;
   /**
-   * The arguments to pass to the instance when it starts.
+   * The arguments to pass to the instance when it starts. They replace the
+   * `Cmd` of the image. The command line is the entrypoint followed by the
+   * arguments.
    */
   args?: string[];
+  /**
+   * The entrypoint of the instance, which replaces the `Entrypoint` of the
+   * image and drops the `Cmd` of the image. An empty array gives an empty
+   * entrypoint. Cannot be used with templates that have a snapshot,
+   * `branch_from` or `checkpoint`.
+   */
+  entrypoint?: string[];
+  /**
+   * The working directory of the instance, which replaces the `WorkingDir` of
+   * the image. Must be an absolute path. The platform sends it to the instance
+   * as the `PWD` environment variable. Cannot be used with templates that have
+   * a snapshot, `branch_from` or `checkpoint`.
+   */
+  workdir?: string;
   /**
    * Environment variables to set for the instance.
    */
@@ -3636,6 +3660,16 @@ export interface Instance {
    */
   args?: string[];
   /**
+   * The entrypoint of the instance, which replaces the `Entrypoint` of the
+   * image. Not present when the instance uses the `Entrypoint` of the image.
+   */
+  entrypoint?: string[];
+  /**
+   * The working directory of the instance, which replaces the `WorkingDir` of
+   * the image. Not present when the instance uses the `WorkingDir` of the image.
+   */
+  workdir?: string;
+  /**
    * Environment variables set for the instance.
    */
   env?: Record<string, string>;
@@ -4730,6 +4764,8 @@ export type MutableInstanceOperation = "set" | "add" | "del";
 export type MutableInstanceProperty =
   | "image"
   | "args"
+  | "entrypoint"
+  | "workdir"
   | "env"
   | "memory_mb"
   | "vcpus"
@@ -5489,6 +5525,10 @@ export interface UpdateInstanceByUUIDRequestBody {
    * - For "image": image reference string, or object with image url,
    * credentials, headers and pull policy
    * - For "args": string or array of strings
+   * - For "entrypoint": string, array of strings, or null to use the
+   * `Entrypoint` of the image
+   * - For "workdir": absolute path, or null or an empty string to use the
+   * `WorkingDir` of the image
    * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
    * - For "memory_mb": integer
    * - For "vcpus": integer
@@ -5549,6 +5589,10 @@ export interface UpdateInstancesRequestItem {
    * - For "image": image reference string, or object with image url,
    * credentials, headers and pull policy
    * - For "args": string or array of strings
+   * - For "entrypoint": string, array of strings, or null to use the
+   * `Entrypoint` of the image
+   * - For "workdir": absolute path, or null or an empty string to use the
+   * `WorkingDir` of the image
    * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
    * - For "memory_mb": integer
    * - For "vcpus": integer
