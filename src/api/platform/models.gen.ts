@@ -1138,6 +1138,10 @@ export interface CreateCertificateResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -1173,6 +1177,10 @@ export interface DeleteCertificatesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1241,6 +1249,10 @@ export interface GetCertificatesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1323,6 +1335,10 @@ export interface UpdateCertificatesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1427,6 +1443,27 @@ export interface ResponseError {
 export type ResponseStatus = "success" | "error" | "partial_success";
 
 /**
+ * A warning about an API request, such as the use of a deprecated field.
+ */
+
+export interface ResponseWarning {
+  /**
+   * The type of the warning. Not set for a generic warning.
+   */
+  type?: ResponseWarningType;
+  /**
+   * The description of the warning.
+   */
+  message: string;
+}
+
+/**
+ * The type of a warning in an API response.
+ */
+
+export type ResponseWarningType = "deprecated_migration" | "deprecated_removal";
+
+/**
  * SchedPriority defines the scheduling priority for an instance.
  * User requires the `override_vm_priority` permission to change it.
  *
@@ -1468,6 +1505,10 @@ export interface GetImagesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1640,6 +1681,10 @@ export interface PinImagesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -1745,6 +1790,10 @@ export interface UnpinImagesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -1811,6 +1860,10 @@ export interface AbortInstanceMigrationsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1890,6 +1943,10 @@ export interface AcceptInstanceMigrationsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -2031,6 +2088,10 @@ export interface CreateCheckpointInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -2647,6 +2708,10 @@ export interface CreateInstanceResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -2746,6 +2811,10 @@ export interface CreateTemplateInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -2817,6 +2886,10 @@ export interface DeleteCheckpointInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -2952,6 +3025,10 @@ export interface DeleteInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -3024,6 +3101,10 @@ export interface DeleteTemplateInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -3091,6 +3172,10 @@ export interface GetCheckpointHistoryResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -3167,6 +3252,10 @@ export interface GetCheckpointInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -3241,6 +3330,10 @@ export interface GetInstancesLogsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -3352,6 +3445,10 @@ export interface GetInstancesMetricsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -3490,6 +3587,10 @@ export interface GetInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -3525,6 +3626,10 @@ export interface GetTemplateInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -4704,6 +4809,10 @@ export interface MigrateInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -5026,6 +5135,10 @@ export interface StartInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -5200,6 +5313,10 @@ export interface StopInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -5310,6 +5427,10 @@ export interface SuspendInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5462,6 +5583,10 @@ export interface UpdateCheckpointInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5655,6 +5780,10 @@ export interface UpdateInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -5790,6 +5919,10 @@ export interface UpdateTemplateInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5939,6 +6072,10 @@ export interface WaitInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -6029,6 +6166,10 @@ export interface GetNodesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -6069,6 +6210,10 @@ export interface HealthzResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -6255,6 +6400,10 @@ export interface CreateServiceGroupResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -6290,6 +6439,10 @@ export interface DeleteServiceGroupsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -6381,6 +6534,10 @@ export interface GetServiceGroupsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -6692,6 +6849,10 @@ export interface UpdateServiceGroupsResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -6837,6 +6998,10 @@ export interface QuotasResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -6923,6 +7088,10 @@ export interface ResumeUsersResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7086,6 +7255,10 @@ export interface SuspendUsersResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7273,6 +7446,10 @@ export interface AttachVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7391,6 +7568,10 @@ export interface CloneVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7461,6 +7642,10 @@ export interface CreateTemplateVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7563,6 +7748,10 @@ export interface CreateVolumeResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7635,6 +7824,10 @@ export interface DeleteTemplateVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7702,6 +7895,10 @@ export interface DeleteVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7799,6 +7996,10 @@ export interface DetachVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7867,6 +8068,10 @@ export interface GetTemplateVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7902,6 +8107,10 @@ export interface GetVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -8018,6 +8227,10 @@ export interface UpdateTemplateVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -8160,6 +8373,10 @@ export interface UpdateVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
