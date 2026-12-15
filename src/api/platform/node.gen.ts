@@ -8,6 +8,19 @@ import type * as models from "./models.gen.js";
  */
 export class NodeApi extends ApiClient {
   /**
+   * List Nodes
+   */
+  getNodes(params: CallOptions = {}): Promise<models.GetNodesResponse> {
+    return this.request<models.GetNodesResponse>(
+      {
+        method: "GET",
+        path: `/v1/nodes`,
+      },
+      params,
+    );
+  }
+
+  /**
    * Health Check
    */
   healthz(params: CallOptions = {}): Promise<models.HealthzResponse> {

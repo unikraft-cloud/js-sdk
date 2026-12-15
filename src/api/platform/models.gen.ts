@@ -2436,6 +2436,11 @@ export interface CreateInstanceRequestNetworkInterface {
    */
   tap_name?: string;
   /**
+   * Absolute path of the network namespace that holds tap_name. Defaults to
+   * the platform's namespace.
+   */
+  tap_netns?: string;
+  /**
    * The interface IP address in CIDR notation. Provide it together
    * with tap_name to bring your own interface.
    */
@@ -3607,9 +3612,10 @@ export interface Instance {
   private_fqdn?: string;
   /**
    * The image used to create the instance. This is a reference to the
-   * Unikraft image that was used to create the instance.
+   * Unikraft image that was used to create the instance, or `null` if the
+   * image is unknown.
    */
-  image: string;
+  image: string | null;
   /**
    * The amount of memory in megabytes allocated for the instance. This is the
    * total amount of memory that is available to the instance for its
@@ -4208,6 +4214,10 @@ export interface InstanceNetworkInterface {
    * The TAP device to attach the interface. Provide it together with ip.
    */
   tap_name?: string;
+  /**
+   * Network namespace of tap_name. Defaults to the platform's namespace.
+   */
+  tap_netns?: string;
   /**
    * Whether the interface is automatically configured inside the guest
    * (IP address, routes, etc.). When absent or true, autoconfiguration
@@ -5998,6 +6008,41 @@ export interface DataLicense {
 }
 
 /**
+ * The response message for listing the nodes.
+ */
+
+export interface GetNodesResponse {
+  /**
+   * The status of the response.
+   */
+  status: ResponseStatus;
+  /**
+   * An optional message providing additional information about the status.
+   */
+  message?: string;
+  /**
+   * The response data for this request.
+   */
+  data?: GetNodesResponseData;
+  /**
+   * A list of errors which may have occurred during the request.
+   */
+  errors?: ResponseError[];
+  /**
+   * The operation time in microseconds.
+   */
+  op_time_us?: number;
+}
+
+/**
+ * The response data for this request.
+ */
+
+export interface GetNodesResponseData {
+  nodes?: Node[];
+}
+
+/**
  * The health state reported by a single health checker.
  */
 
@@ -6049,6 +6094,27 @@ export interface HealthzResponseData {
    */
   license?: DataLicense;
 }
+
+/**
+ * A node of a metro that spans multiple nodes.
+ */
+
+export interface Node {
+  /**
+   * The name of the node.
+   */
+  name: string;
+  /**
+   * The state of the node.
+   */
+  state: NodeState;
+}
+
+/**
+ * The state of a node.
+ */
+
+export type NodeState = "ready" | "unavailable" | "cordoned" | "draining" | "unknown";
 
 /**
  * Connection handlers to use for the service.
