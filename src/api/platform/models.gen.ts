@@ -201,38 +201,61 @@ export type AuditTrigger = "requested" | "observed";
  * step policy.
  */
 
-export type AdjustmentType = "change" | "exact" | "percentage";
+export type AdjustmentType = "change" | "exact" | "percent";
 
 /**
- * AutoscalePolicy defines the autoscale policy for a service. Right now it
- * contains fields from both the `ondemand` and `step` policies. They are
- * marked both as optional, so only one of them should be set at a time. This
- * is a current limitation of the API design.
+ * AutoscalePolicy defines an autoscale policy for a service group. The fields
+ * besides `name`, `type` and `enabled` depend on the policy `type`; a field
+ * that does not belong to the given type is rejected.
  */
 
 export interface AutoscalePolicy {
   /**
-   * The name of the policy.
+   * The name of the policy, unique within the service group and stored in
+   * lowercase. At most 31 characters of letters and digits, with single
+   * hyphens inside and dots between labels, as in a DNS name without the
+   * trailing dot.
    */
   name: string;
   /**
-   * Whether the policy is enabled.
+   * The type of the policy.
+   */
+  type: AutoscalePolicyType;
+  /**
+   * Whether the policy is enabled. Only reported in responses.
    */
   enabled?: boolean;
   /**
-   * Metric to use for the step policy (only for step policies).
+   * Metric to scale on. Only for `step` policies; defaults to `cpu`.
    */
   metric?: StepPolicyMetric;
   /**
-   * The type of adjustment to be made in the step policy (only for step
-   * policies).
+   * The type of adjustment of the steps. Only for `step` policies; defaults
+   * to `change`.
    */
   adjustment_type?: AdjustmentType;
   /**
-   * The steps for the step policy. Each step defines an adjustment value and
-   * optional bounds.
+   * The steps of the policy, between 1 and 4. Each step defines an
+   * adjustment value and optional bounds; steps must be sorted, must not
+   * overlap and must leave no gaps. Required for `step` policies, and only
+   * valid for them.
    */
   steps?: AutoscalePolicyStep[];
+  /**
+   * Time in milliseconds after which an idle instance is deleted. Required
+   * for `idle` policies, and only valid for them.
+   */
+  idle_time_ms?: number;
+  /**
+   * Number of requests after which a new instance is created. Required for
+   * `create` policies, and only valid for them.
+   */
+  num_requests?: number;
+  /**
+   * Whether to replace the instance that went over `num_requests`. Only for
+   * `create` policies.
+   */
+  replace?: boolean;
 }
 
 /**
@@ -254,78 +277,112 @@ export interface AutoscalePolicyStep {
   upper_bound?: number;
 }
 
-export interface ConfigurationInstanceCreateArgs {
-  /**
-   * The ROM to use for the autoscale configuration.
-   */
-  roms?: InstanceCreateArgsInstanceCreateRequestRoms;
-  /**
-   * The template to use for the autoscale configuration.
-   */
-  template?: NameOrUUID;
-}
+/**
+ * The type of an autoscale policy.
+ */
+
+export type AutoscalePolicyType = "step" | "on_demand" | "idle" | "create";
 
 /**
  * The request message to create an autoscale configuration for a service group
- * based on its UUID.
+ * based on its UUID. The service group is taken from the path; a `uuid` or
+ * `name` in the body is rejected.
  */
 
 export interface CreateAutoscaleConfigurationByServiceGroupUUIDRequest {
   /**
-   * The UUID of the service to create a configuration for.
-   */
-  uuid: string;
-  /**
-   * The minimum number of instances to keep running.
+   * The minimum number of instances to keep running. Must not be larger than
+   * `max_size`, nor smaller than the minimum of the account.
    */
   min_size?: number;
   /**
-   * The maximum number of instances to keep running.
+   * The maximum number of instances to keep running. Must not be larger than
+   * the maximum of the account.
    */
   max_size?: number;
   /**
-   * The warmup time in milliseconds for new instances.
+   * The warmup time in milliseconds for new instances. At most the
+   * platform's maximum (600000 ms by default).
    */
   warmup_time_ms?: number;
   /**
-   * The cooldown time in milliseconds for the autoscale configuration.
+   * The cooldown time in milliseconds for the autoscale configuration. At
+   * most the platform's maximum (600000 ms by default).
    */
   cooldown_time_ms?: number;
   /**
-   * The arguments to use when creating instances.
+   * The fraction of `max_size` at which the service group counts as near its
+   * maximum. Once the group has that many instances, rounded up and at least
+   * one, the platform reports it, in the `Autoscale-Info` response header
+   * where the proxy is configured to add it. A value of 0, the default,
+   * disables it.
    */
-  create_args: CreateAutoscaleConfigurationByServiceGroupUUIDRequestInstanceCreateArgs;
+  high_watermark?: number;
   /**
-   * The policies to apply to the autoscale configuration.
+   * The instance template the autoscale configuration creates instances
+   * from. An existing template is referenced by `name` or `uuid` and used as
+   * is; otherwise, the platform creates the template from `create_args`.
+   */
+  template: CreateInstanceRequestTemplate;
+  /**
+   * The policies to apply to the autoscale configuration. Policy names must
+   * be unique, ignoring case.
    */
   policies?: AutoscalePolicy[];
 }
 
-export interface CreateAutoscaleConfigurationByServiceGroupUUIDRequestInstanceCreateArgs {
-  /**
-   * The ROM to use for the autoscale configuration.
-   */
-  roms?: InstanceCreateArgsInstanceCreateRequestRoms;
-  /**
-   * The template to use for the autoscale configuration.
-   */
-  template?: NameOrUUID;
-}
-
 /**
  * The request message to create an autoscale configuration policy for a
- * service.
+ * service. The body is the policy itself.
  */
 
 export interface CreateAutoscaleConfigurationPolicyRequest {
   /**
-   * The name of the policy.
+   * The name of the policy, unique within the service group and stored in
+   * lowercase. At most 31 characters of letters and digits, with single
+   * hyphens inside and dots between labels, as in a DNS name without the
+   * trailing dot.
    */
   name: string;
   /**
-   * The policy type to add to the autoscale configuration.
+   * The type of the policy.
    */
-  type: AutoscalePolicy;
+  type: AutoscalePolicyType;
+  /**
+   * Whether the policy is enabled. Only reported in responses.
+   */
+  enabled?: boolean;
+  /**
+   * Metric to scale on. Only for `step` policies; defaults to `cpu`.
+   */
+  metric?: StepPolicyMetric;
+  /**
+   * The type of adjustment of the steps. Only for `step` policies; defaults
+   * to `change`.
+   */
+  adjustment_type?: AdjustmentType;
+  /**
+   * The steps of the policy, between 1 and 4. Each step defines an
+   * adjustment value and optional bounds; steps must be sorted, must not
+   * overlap and must leave no gaps. Required for `step` policies, and only
+   * valid for them.
+   */
+  steps?: AutoscalePolicyStep[];
+  /**
+   * Time in milliseconds after which an idle instance is deleted. Required
+   * for `idle` policies, and only valid for them.
+   */
+  idle_time_ms?: number;
+  /**
+   * Number of requests after which a new instance is created. Required for
+   * `create` policies, and only valid for them.
+   */
+  num_requests?: number;
+  /**
+   * Whether to replace the instance that went over `num_requests`. Only for
+   * `create` policies.
+   */
+  replace?: boolean;
 }
 
 export interface CreateAutoscaleConfigurationPolicyResponse {
@@ -365,18 +422,9 @@ export interface CreateAutoscaleConfigurationPolicyResponseData {
 
 export interface CreateAutoscaleConfigurationPolicyResponsePolicy {
   /**
-   * The UUID of the resource.
-   */
-  uuid: string;
-  /**
-   * The human-readable name of the resource.
+   * The name of the policy.
    */
   name: string;
-  /**
-   * The name of the node the resource is placed on. Only present on metros
-   * that span multiple nodes.
-   */
-  node?: string;
   /**
    * The status of the response.
    */
@@ -401,27 +449,42 @@ export interface CreateAutoscaleConfigurationsRequestConfiguration {
    */
   name?: string;
   /**
-   * The minimum number of instances to keep running.
+   * The minimum number of instances to keep running. Must not be larger than
+   * `max_size`, nor smaller than the minimum of the account.
    */
   min_size?: number;
   /**
-   * The maximum number of instances to keep running.
+   * The maximum number of instances to keep running. Must not be larger than
+   * the maximum of the account.
    */
   max_size?: number;
   /**
-   * The warmup time in milliseconds for new instances.
+   * The warmup time in milliseconds for new instances. At most the
+   * platform's maximum (600000 ms by default).
    */
   warmup_time_ms?: number;
   /**
-   * The cooldown time in milliseconds for the autoscale configuration.
+   * The cooldown time in milliseconds for the autoscale configuration. At
+   * most the platform's maximum (600000 ms by default).
    */
   cooldown_time_ms?: number;
   /**
-   * The arguments to use when creating instances.
+   * The fraction of `max_size` at which the service group counts as near its
+   * maximum. Once the group has that many instances, rounded up and at least
+   * one, the platform reports it, in the `Autoscale-Info` response header
+   * where the proxy is configured to add it. A value of 0, the default,
+   * disables it.
    */
-  create_args: ConfigurationInstanceCreateArgs;
+  high_watermark?: number;
   /**
-   * The policies to apply to the autoscale configuration.
+   * The instance template the autoscale configuration creates instances
+   * from. An existing template is referenced by `name` or `uuid` and used as
+   * is; otherwise, the platform creates the template from `create_args`.
+   */
+  template: CreateInstanceRequestTemplate;
+  /**
+   * The policies to apply to the autoscale configuration. Policy names must
+   * be unique, ignoring case.
    */
   policies?: AutoscalePolicy[];
 }
@@ -664,26 +727,70 @@ export interface GetAutoscaleConfigurationPolicyResponseData {
 }
 
 /**
- * Per-item result for a get autoscale configuration policy operation.
+ * Per-item result for a get autoscale configuration policy operation: the
+ * policy's fields next to the item status. An item that failed carries only
+ * the requested `name` with the error.
  */
 
 export interface GetAutoscaleConfigurationPolicyResponsePolicyResponse {
   /**
-   * The policy which was retrieved by the request.
-   */
-  policy: AutoscalePolicy;
-  /**
-   * The status of the response.
+   * Indicates whether the operation was successful for this item.
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the status.
+   * An optional message providing additional information.
    */
   message?: string;
   /**
-   * An optional error code providing additional information about the status.
+   * An optional error code.
    */
   error?: number;
+  /**
+   * The name of the policy, unique within the service group and stored in
+   * lowercase. At most 31 characters of letters and digits, with single
+   * hyphens inside and dots between labels, as in a DNS name without the
+   * trailing dot.
+   */
+  name?: string;
+  /**
+   * The type of the policy.
+   */
+  type?: AutoscalePolicyType;
+  /**
+   * Whether the policy is enabled. Only reported in responses.
+   */
+  enabled?: boolean;
+  /**
+   * Metric to scale on. Only for `step` policies; defaults to `cpu`.
+   */
+  metric?: StepPolicyMetric;
+  /**
+   * The type of adjustment of the steps. Only for `step` policies; defaults
+   * to `change`.
+   */
+  adjustment_type?: AdjustmentType;
+  /**
+   * The steps of the policy, between 1 and 4. Each step defines an
+   * adjustment value and optional bounds; steps must be sorted, must not
+   * overlap and must leave no gaps. Required for `step` policies, and only
+   * valid for them.
+   */
+  steps?: AutoscalePolicyStep[];
+  /**
+   * Time in milliseconds after which an idle instance is deleted. Required
+   * for `idle` policies, and only valid for them.
+   */
+  idle_time_ms?: number;
+  /**
+   * Number of requests after which a new instance is created. Required for
+   * `create` policies, and only valid for them.
+   */
+  num_requests?: number;
+  /**
+   * Whether to replace the instance that went over `num_requests`. Only for
+   * `create` policies.
+   */
+  replace?: boolean;
 }
 
 /**
@@ -694,7 +801,7 @@ export interface GetAutoscaleConfigurationsResponse {
   /**
    * The status of the response.
    */
-  status: GetAutoscaleConfigurationsResponseStatus;
+  status: ResponseStatus;
   /**
    * An optional message providing additional information about the status.
    */
@@ -722,7 +829,10 @@ export interface GetAutoscaleConfigurationsResponseData {
 }
 
 /**
- * Per-item result for a get autoscale configurations operation.
+ * Per-item result for a get autoscale configurations operation. The
+ * configuration fields are present whenever the service group has an autoscale
+ * configuration, whether it is enabled or not. A service group without one has
+ * the status `unconfigured` and carries only its `uuid` and `name`.
  */
 
 export interface GetAutoscaleConfigurationsResponseServiceGroup {
@@ -742,27 +852,31 @@ export interface GetAutoscaleConfigurationsResponseServiceGroup {
   /**
    * If the autoscale configuration is enabled.
    */
-  enabled: boolean;
+  enabled?: boolean;
   /**
-   * The minimum number of instances to keep running. Only if enabled is true.
+   * The minimum number of instances to keep running.
    */
   min_size?: number;
   /**
-   * The maximum number of instances to keep running. Only if enabled is true.
+   * The maximum number of instances to keep running.
    */
   max_size?: number;
   /**
-   * The warmup time in seconds for new instances. Only if enabled is true.
+   * The warmup time in milliseconds for new instances.
    */
   warmup_time_ms?: number;
   /**
-   * The cooldown time in seconds for the autoscale configuration. Only if
-   * enabled is true.
+   * The cooldown time in milliseconds for the autoscale configuration.
    */
   cooldown_time_ms?: number;
   /**
-   * The instance template used for the autoscale configuration. Only if
-   * enabled is true.
+   * The fraction of `max_size` at which the service group counts as near its
+   * maximum. A value of 0 means it is disabled.
+   */
+  high_watermark?: number;
+  /**
+   * The instance template used for the autoscale configuration. Omitted if
+   * the template no longer exists.
    */
   template?: ServiceGroupTemplate;
   /**
@@ -778,40 +892,21 @@ export interface GetAutoscaleConfigurationsResponseServiceGroup {
    */
   error?: number;
   /**
-   * The status of the response.
+   * The status of the response: `unconfigured` if the service group has no
+   * autoscale configuration.
    */
-  status: ResponseStatus;
+  status: GetAutoscaleConfigurationsResponseServiceGroupStatus;
 }
 
 /**
- * The status of the response.
+ * The status of the response: `unconfigured` if the service group has no
+ * autoscale configuration.
  */
 
-export type GetAutoscaleConfigurationsResponseStatus = "success" | "error" | "unconfigured";
-
-/**
- * A ROM to use for an autoscale instance create configuration.
- */
-
-export interface InstanceCreateArgsInstanceCreateRequestRoms {
-  /**
-   * The name of the ROM.
-   */
-  name: string;
-  /**
-   * The image of the ROM to use for the autoscale configuration. Mutually
-   * exclusive with `files`. Accepts either a plain image reference string
-   * (`"nginx:latest"`) or an object carrying additional pull configuration
-   * (`{"url": "nginx:latest", "pull_policy": "always"}`).
-   */
-  image?: string | ImageSpec;
-  /**
-   * Inline files to use as the ROM content. When specified, the platform
-   * creates an EROFS image from the provided files. Mutually exclusive with
-   * `image`.
-   */
-  files?: InlineFile[];
-}
+export type GetAutoscaleConfigurationsResponseServiceGroupStatus =
+  | "success"
+  | "error"
+  | "unconfigured";
 
 /**
  * The instance template used for an autoscale configuration.
@@ -839,7 +934,7 @@ export interface ServiceGroupTemplate {
  * a metric to determine when to scale up or down.
  */
 
-export type StepPolicyMetric = "cpu";
+export type StepPolicyMetric = "cpu" | "inflight_reqs" | "reqs_per_sec";
 
 /**
  * Certificate with per-item response envelope fields merged in.
@@ -1043,6 +1138,10 @@ export interface CreateCertificateResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -1078,6 +1177,10 @@ export interface DeleteCertificatesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1146,6 +1249,10 @@ export interface GetCertificatesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1228,6 +1335,10 @@ export interface UpdateCertificatesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1332,6 +1443,27 @@ export interface ResponseError {
 export type ResponseStatus = "success" | "error" | "partial_success";
 
 /**
+ * A warning about an API request, such as the use of a deprecated field.
+ */
+
+export interface ResponseWarning {
+  /**
+   * The type of the warning. Not set for a generic warning.
+   */
+  type?: ResponseWarningType;
+  /**
+   * The description of the warning.
+   */
+  message: string;
+}
+
+/**
+ * The type of a warning in an API response.
+ */
+
+export type ResponseWarningType = "deprecated_migration" | "deprecated_removal";
+
+/**
  * SchedPriority defines the scheduling priority for an instance.
  * User requires the `override_vm_priority` permission to change it.
  *
@@ -1373,6 +1505,10 @@ export interface GetImagesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1422,9 +1558,17 @@ export interface Image {
    */
   size_in_bytes: number;
   /**
-   * Command-line arguments for the image.
+   * Command-line arguments for the image: the `Cmd` of its config.
    */
   args?: string[];
+  /**
+   * The entrypoint of the image: the `Entrypoint` of its config.
+   */
+  entrypoint?: string[];
+  /**
+   * The working directory of the image: the `WorkingDir` of its config.
+   */
+  workdir?: string;
   /**
    * Environment variables for the image.
    */
@@ -1537,6 +1681,10 @@ export interface PinImagesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -1642,6 +1790,10 @@ export interface UnpinImagesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -1708,6 +1860,10 @@ export interface AbortInstanceMigrationsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1787,6 +1943,10 @@ export interface AcceptInstanceMigrationsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -1929,6 +2089,10 @@ export interface CreateCheckpointInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -2002,12 +2166,33 @@ export interface CreateInstanceRequest {
    * Either an image or a template must be specified. Accepts either a plain
    * image reference string (`"nginx:latest"`) or an object carrying additional
    * pull configuration (`{"url": "nginx:latest", "pull_policy": "always"}`).
+   *
+   * The create request checks only that the reference is well-formed. The
+   * platform pulls the image in the background, so a reference to an image
+   * that does not exist is reported when the instance starts: the instance
+   * stops with `stop_code` 1 (`NOMEDIUM`).
    */
   image?: string | ImageSpec;
   /**
-   * The arguments to pass to the instance when it starts.
+   * The arguments to pass to the instance when it starts. They replace the
+   * `Cmd` of the image. The command line is the entrypoint followed by the
+   * arguments.
    */
   args?: string[];
+  /**
+   * The entrypoint of the instance, which replaces the `Entrypoint` of the
+   * image and drops the `Cmd` of the image. An empty array gives an empty
+   * entrypoint. Cannot be used with templates that have a snapshot,
+   * `branch_from` or `checkpoint`.
+   */
+  entrypoint?: string[];
+  /**
+   * The working directory of the instance, which replaces the `WorkingDir` of
+   * the image. Must be an absolute path. The platform sends it to the instance
+   * as the `PWD` environment variable. Cannot be used with templates that have
+   * a snapshot, `branch_from` or `checkpoint`.
+   */
+  workdir?: string;
   /**
    * Environment variables to set for the instance.
    */
@@ -2071,9 +2256,10 @@ export interface CreateInstanceRequest {
    */
   restart_policy?: InstanceRestartPolicy;
   /**
-   * Scale-to-zero configuration for the instance. Requires
-   * `service_group` to be set. Cannot be combined with the
-   * `delete-on-stop` feature.
+   * Scale-to-zero configuration for the instance. Cannot be combined with
+   * the `delete-on-stop` feature. Without a `service_group`, the instance
+   * takes no external traffic: internal traffic to its private IP or
+   * private FQDN wakes it up, as does an explicit start.
    */
   scale_to_zero?: CreateInstanceScaleToZero;
   /**
@@ -2311,6 +2497,11 @@ export interface CreateInstanceRequestNetworkInterface {
    */
   tap_name?: string;
   /**
+   * Absolute path of the network namespace that holds tap_name. Defaults to
+   * the platform's namespace.
+   */
+  tap_netns?: string;
+  /**
    * The interface IP address in CIDR notation. Provide it together
    * with tap_name to bring your own interface.
    */
@@ -2517,6 +2708,10 @@ export interface CreateInstanceResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -2616,6 +2811,10 @@ export interface CreateTemplateInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -2687,6 +2886,10 @@ export interface DeleteCheckpointInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -2822,6 +3025,10 @@ export interface DeleteInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -2894,6 +3101,10 @@ export interface DeleteTemplateInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -2961,6 +3172,10 @@ export interface GetCheckpointHistoryResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -3037,6 +3252,10 @@ export interface GetCheckpointInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -3111,6 +3330,10 @@ export interface GetInstancesLogsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -3222,6 +3445,10 @@ export interface GetInstancesMetricsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -3360,6 +3587,10 @@ export interface GetInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -3395,6 +3626,10 @@ export interface GetTemplateInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -3482,9 +3717,10 @@ export interface Instance {
   private_fqdn?: string;
   /**
    * The image used to create the instance. This is a reference to the
-   * Unikraft image that was used to create the instance.
+   * Unikraft image that was used to create the instance, or `null` if the
+   * image is unknown.
    */
-  image: string;
+  image: string | null;
   /**
    * The amount of memory in megabytes allocated for the instance. This is the
    * total amount of memory that is available to the instance for its
@@ -3534,6 +3770,16 @@ export interface Instance {
    * instance and its applications.
    */
   args?: string[];
+  /**
+   * The entrypoint of the instance, which replaces the `Entrypoint` of the
+   * image. Not present when the instance uses the `Entrypoint` of the image.
+   */
+  entrypoint?: string[];
+  /**
+   * The working directory of the instance, which replaces the `WorkingDir` of
+   * the image. Not present when the instance uses the `WorkingDir` of the image.
+   */
+  workdir?: string;
   /**
    * Environment variables set for the instance.
    */
@@ -4074,6 +4320,10 @@ export interface InstanceNetworkInterface {
    */
   tap_name?: string;
   /**
+   * Network namespace of tap_name. Defaults to the platform's namespace.
+   */
+  tap_netns?: string;
+  /**
    * Whether the interface is automatically configured inside the guest
    * (IP address, routes, etc.). When absent or true, autoconfiguration
    * is enabled. Present and false when the guest is expected to
@@ -4559,6 +4809,10 @@ export interface MigrateInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -4629,6 +4883,8 @@ export type MutableInstanceOperation = "set" | "add" | "del";
 export type MutableInstanceProperty =
   | "image"
   | "args"
+  | "entrypoint"
+  | "workdir"
   | "env"
   | "memory_mb"
   | "vcpus"
@@ -4879,6 +5135,10 @@ export interface StartInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -4949,9 +5209,12 @@ export interface StopInstanceByUUIDRequestBody {
    * phase. The instance is stopped when the last
    * connection has been closed or the timeout expired.
    * The maximum timeout may vary. Use -1 for the
-   * largest possible value. Must be 0 or omitted if
-   * force is set; any other value, including -1, is
+   * largest possible value. Values below -1 are
    * rejected.
+   *
+   * A forced stop does not drain: with `force` set,
+   * `drain_timeout_ms` must be 0 or omitted, and any
+   * other value is rejected, -1 included.
    *
    * Note: This endpoint does not block. Use the wait
    * endpoint for the instance to reach the stopped
@@ -4999,9 +5262,12 @@ export interface StopInstancesRequestItem {
    * phase. The instance is stopped when the last
    * connection has been closed or the timeout expired.
    * The maximum timeout may vary. Use -1 for the
-   * largest possible value. Must be 0 or omitted if
-   * force is set; any other value, including -1, is
+   * largest possible value. Values below -1 are
    * rejected.
+   *
+   * A forced stop does not drain: with `force` set,
+   * `drain_timeout_ms` must be 0 or omitted, and any
+   * other value is rejected, -1 included.
    *
    * Note: This endpoint does not block. Use the wait
    * endpoint for the instance to reach the stopped
@@ -5046,6 +5312,10 @@ export interface StopInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5108,7 +5378,8 @@ export interface StopInstancesResponseStoppedInstance {
 export interface SuspendInstanceByUUIDRequestBody {
   /**
    * Timeout for draining connections in milliseconds. No draining
-   * will occur if set to 0. Use -1 for the largest possible value.
+   * will occur if set to 0. Use -1 for the largest possible value;
+   * values below -1 are rejected.
    */
   drain_timeout_ms?: number;
 }
@@ -5128,7 +5399,8 @@ export interface SuspendInstancesRequestItem {
   name?: string;
   /**
    * Timeout for draining connections in milliseconds. No draining
-   * will occur if set to 0. Use -1 for the largest possible value.
+   * will occur if set to 0. Use -1 for the largest possible value;
+   * values below -1 are rejected.
    */
   drain_timeout_ms?: number;
 }
@@ -5155,6 +5427,10 @@ export interface SuspendInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5237,9 +5513,9 @@ export interface UpdateCheckpointInstanceByUUIDRequestBody {
    */
   prop: MutableCheckpointInstanceProperty;
   /**
-   * The operation to perform on the property.
+   * The operation to perform on the property. Defaults to `set`.
    */
-  op: MutableCheckpointInstanceOperation;
+  op?: MutableCheckpointInstanceOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
@@ -5272,9 +5548,9 @@ export interface UpdateCheckpointInstancesRequestItem {
    */
   prop: MutableCheckpointInstanceProperty;
   /**
-   * The operation to perform on the property.
+   * The operation to perform on the property. Defaults to `set`.
    */
-  op: MutableCheckpointInstanceOperation;
+  op?: MutableCheckpointInstanceOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
@@ -5307,6 +5583,10 @@ export interface UpdateCheckpointInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5371,15 +5651,19 @@ export interface UpdateInstanceByUUIDRequestBody {
    */
   prop: MutableInstanceProperty;
   /**
-   * The operation to perform on the property.
+   * The operation to perform on the property. Defaults to `set`.
    */
-  op: MutableInstanceOperation;
+  op?: MutableInstanceOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
    * - For "image": image reference string, or object with image url,
    * credentials, headers and pull policy
    * - For "args": string or array of strings
+   * - For "entrypoint": string, array of strings, or null to use the
+   * `Entrypoint` of the image
+   * - For "workdir": absolute path, or null or an empty string to use the
+   * `WorkingDir` of the image
    * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
    * - For "memory_mb": integer
    * - For "vcpus": integer
@@ -5431,15 +5715,19 @@ export interface UpdateInstancesRequestItem {
    */
   prop: MutableInstanceProperty;
   /**
-   * The operation to perform on the property.
+   * The operation to perform on the property. Defaults to `set`.
    */
-  op: MutableInstanceOperation;
+  op?: MutableInstanceOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
    * - For "image": image reference string, or object with image url,
    * credentials, headers and pull policy
    * - For "args": string or array of strings
+   * - For "entrypoint": string, array of strings, or null to use the
+   * `Entrypoint` of the image
+   * - For "workdir": absolute path, or null or an empty string to use the
+   * `WorkingDir` of the image
    * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
    * - For "memory_mb": integer
    * - For "vcpus": integer
@@ -5491,6 +5779,10 @@ export interface UpdateInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5627,6 +5919,10 @@ export interface UpdateTemplateInstancesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -5776,6 +6072,10 @@ export interface WaitInstancesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -5845,6 +6145,45 @@ export interface DataLicense {
 }
 
 /**
+ * The response message for listing the nodes.
+ */
+
+export interface GetNodesResponse {
+  /**
+   * The status of the response.
+   */
+  status: ResponseStatus;
+  /**
+   * An optional message providing additional information about the status.
+   */
+  message?: string;
+  /**
+   * The response data for this request.
+   */
+  data?: GetNodesResponseData;
+  /**
+   * A list of errors which may have occurred during the request.
+   */
+  errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
+   * The operation time in microseconds.
+   */
+  op_time_us?: number;
+}
+
+/**
+ * The response data for this request.
+ */
+
+export interface GetNodesResponseData {
+  nodes?: Node[];
+}
+
+/**
  * The health state reported by a single health checker.
  */
 
@@ -5872,6 +6211,10 @@ export interface HealthzResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -5896,6 +6239,27 @@ export interface HealthzResponseData {
    */
   license?: DataLicense;
 }
+
+/**
+ * A node of a metro that spans multiple nodes.
+ */
+
+export interface Node {
+  /**
+   * The name of the node.
+   */
+  name: string;
+  /**
+   * The state of the node.
+   */
+  state: NodeState;
+}
+
+/**
+ * The state of a node.
+ */
+
+export type NodeState = "ready" | "unavailable" | "cordoned" | "draining" | "unknown";
 
 /**
  * Connection handlers to use for the service.
@@ -5947,7 +6311,9 @@ export interface CreateServiceGroupRequest {
    */
   node?: string;
   /**
-   * Services to expose. At least one service is required.
+   * Services to expose. The list may be empty: a service group without
+   * services takes no external traffic, and services can be added later
+   * with an update.
    */
   services: Service[];
   /**
@@ -6034,6 +6400,10 @@ export interface CreateServiceGroupResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -6069,6 +6439,10 @@ export interface DeleteServiceGroupsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -6160,6 +6534,10 @@ export interface GetServiceGroupsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -6382,32 +6760,24 @@ export interface UpdateServiceGroupByUUIDRequestBody {
    */
   prop: MutableServiceGroupProperty;
   /**
-   * The operation to perform.
+   * The operation to perform. Defaults to `set`.
    */
-  op: MutableServiceGroupOperation;
+  op?: MutableServiceGroupOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
-   * - For "image": string
-   * - For "args": string or array of strings
-   * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
-   * - For "memory_mb": integer
-   * - For "vcpus": integer
-   * - For "scale_to_zero": object with cooldown_time_ms, policy, and stateful
-   * fields
-   * - For "tags": array of strings
-   * - For "delete_lock": boolean
-   * - For "schedules": array of schedule objects (with name, when, action, and
-   * optional args fields).
-   * Use action "exec" together with args to execute a command at the scheduled
-   * time.
-   * - For "autokill": object with time_ms and num_requests fields
-   * - For "hostname": string (valid DNS label)
-   * - For "roms": array of ROM objects (with name and image fields) for SET/ADD,
-   * or array of ROM names for DEL
-   * - For "dependencies": array of instance identifiers (name or UUID)
-   * - For "sched_priority": SchedPriority enum value ("normal", "medium",
-   * "high", "admin")
+   * - For "services": array of service objects, as in `services` of the create
+   * request. SET replaces all services, ADD adds them, and DEL removes the
+   * services
+   * with the given port and protocol, skipping those the group does not have.
+   * - For "domains": array of domain objects, as in `domains` of the create
+   * request.
+   * SET replaces all domains, ADD adds them, and DEL removes the domains with
+   * the given name,
+   * skipping those the group does not have.
+   * - For "soft_limit": integer from 1 to 65535 (SET only)
+   * - For "hard_limit": integer from 1 to 65535 (SET only)
+   * - For "autokill": object with time_ms field (SET only)
    */
   value?: unknown;
 }
@@ -6434,32 +6804,24 @@ export interface UpdateServiceGroupsRequestItem {
    */
   prop: MutableServiceGroupProperty;
   /**
-   * The operation to perform.
+   * The operation to perform. Defaults to `set`.
    */
-  op: MutableServiceGroupOperation;
+  op?: MutableServiceGroupOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
-   * - For "image": string
-   * - For "args": string or array of strings
-   * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
-   * - For "memory_mb": integer
-   * - For "vcpus": integer
-   * - For "scale_to_zero": object with cooldown_time_ms, policy, and stateful
-   * fields
-   * - For "tags": array of strings
-   * - For "delete_lock": boolean
-   * - For "schedules": array of schedule objects (with name, when, action, and
-   * optional args fields).
-   * Use action "exec" together with args to execute a command at the scheduled
-   * time.
-   * - For "autokill": object with time_ms and num_requests fields
-   * - For "hostname": string (valid DNS label)
-   * - For "roms": array of ROM objects (with name and image fields) for SET/ADD,
-   * or array of ROM names for DEL
-   * - For "dependencies": array of instance identifiers (name or UUID)
-   * - For "sched_priority": SchedPriority enum value ("normal", "medium",
-   * "high", "admin")
+   * - For "services": array of service objects, as in `services` of the create
+   * request. SET replaces all services, ADD adds them, and DEL removes the
+   * services
+   * with the given port and protocol, skipping those the group does not have.
+   * - For "domains": array of domain objects, as in `domains` of the create
+   * request.
+   * SET replaces all domains, ADD adds them, and DEL removes the domains with
+   * the given name,
+   * skipping those the group does not have.
+   * - For "soft_limit": integer from 1 to 65535 (SET only)
+   * - For "hard_limit": integer from 1 to 65535 (SET only)
+   * - For "autokill": object with time_ms field (SET only)
    */
   value?: unknown;
 }
@@ -6486,6 +6848,10 @@ export interface UpdateServiceGroupsResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -6632,6 +6998,10 @@ export interface QuotasResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -6718,6 +7088,10 @@ export interface ResumeUsersResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -6881,6 +7255,10 @@ export interface SuspendUsersResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7068,6 +7446,10 @@ export interface AttachVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7186,6 +7568,10 @@ export interface CloneVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7256,6 +7642,10 @@ export interface CreateTemplateVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7358,6 +7748,10 @@ export interface CreateVolumeResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7430,6 +7824,10 @@ export interface DeleteTemplateVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7497,6 +7895,10 @@ export interface DeleteVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7594,6 +7996,10 @@ export interface DetachVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7662,6 +8068,10 @@ export interface GetTemplateVolumesResponse {
    */
   errors?: ResponseError[];
   /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
+  /**
    * The operation time in microseconds.
    */
   op_time_us?: number;
@@ -7697,6 +8107,10 @@ export interface GetVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7745,32 +8159,14 @@ export interface UpdateTemplateVolumeByUUIDRequestBody {
    */
   prop: MutableTemplateVolumeProperty;
   /**
-   * The operation to perform.
+   * The operation to perform. Defaults to `set`.
    */
-  op: MutableTemplateVolumeOperation;
+  op?: MutableTemplateVolumeOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
-   * - For "image": string
-   * - For "args": string or array of strings
-   * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
-   * - For "memory_mb": integer
-   * - For "vcpus": integer
-   * - For "scale_to_zero": object with cooldown_time_ms, policy, and stateful
-   * fields
    * - For "tags": array of strings
-   * - For "delete_lock": boolean
-   * - For "schedules": array of schedule objects (with name, when, action, and
-   * optional args fields).
-   * Use action "exec" together with args to execute a command at the scheduled
-   * time.
-   * - For "autokill": object with time_ms and num_requests fields
-   * - For "hostname": string (valid DNS label)
-   * - For "roms": array of ROM objects (with name and image fields) for SET/ADD,
-   * or array of ROM names for DEL
-   * - For "dependencies": array of instance identifiers (name or UUID)
-   * - For "sched_priority": SchedPriority enum value ("normal", "medium",
-   * "high", "admin")
+   * - For "delete_lock": boolean (SET only)
    */
   value?: unknown;
 }
@@ -7797,32 +8193,14 @@ export interface UpdateTemplateVolumesRequestItem {
    */
   prop: MutableTemplateVolumeProperty;
   /**
-   * The operation to perform.
+   * The operation to perform. Defaults to `set`.
    */
-  op: MutableTemplateVolumeOperation;
+  op?: MutableTemplateVolumeOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
-   * - For "image": string
-   * - For "args": string or array of strings
-   * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
-   * - For "memory_mb": integer
-   * - For "vcpus": integer
-   * - For "scale_to_zero": object with cooldown_time_ms, policy, and stateful
-   * fields
    * - For "tags": array of strings
-   * - For "delete_lock": boolean
-   * - For "schedules": array of schedule objects (with name, when, action, and
-   * optional args fields).
-   * Use action "exec" together with args to execute a command at the scheduled
-   * time.
-   * - For "autokill": object with time_ms and num_requests fields
-   * - For "hostname": string (valid DNS label)
-   * - For "roms": array of ROM objects (with name and image fields) for SET/ADD,
-   * or array of ROM names for DEL
-   * - For "dependencies": array of instance identifiers (name or UUID)
-   * - For "sched_priority": SchedPriority enum value ("normal", "medium",
-   * "high", "admin")
+   * - For "delete_lock": boolean (SET only)
    */
   value?: unknown;
 }
@@ -7849,6 +8227,10 @@ export interface UpdateTemplateVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -7909,32 +8291,21 @@ export interface UpdateVolumeByUUIDRequestBody {
    */
   prop: MutableVolumeProperty;
   /**
-   * The operation to perform.
+   * The operation to perform. Defaults to `set`.
    */
-  op: MutableVolumeOperation;
+  op?: MutableVolumeOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
-   * - For "image": string
-   * - For "args": string or array of strings
-   * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
-   * - For "memory_mb": integer
-   * - For "vcpus": integer
-   * - For "scale_to_zero": object with cooldown_time_ms, policy, and stateful
-   * fields
+   * - For "size_mb": integer, the new size in MiB (SET only). Only volumes on a
+   * filesystem that the host shares as a directory (such as `virtiofs`) can be
+   * resized, and not volumes created with `host_path`. For any other volume
+   * (such as `ext4`), the update fails with "Resizing volume not supported".
+   * The new size cannot be below the space the volume uses.
    * - For "tags": array of strings
-   * - For "delete_lock": boolean
-   * - For "schedules": array of schedule objects (with name, when, action, and
-   * optional args fields).
-   * Use action "exec" together with args to execute a command at the scheduled
-   * time.
-   * - For "autokill": object with time_ms and num_requests fields
-   * - For "hostname": string (valid DNS label)
-   * - For "roms": array of ROM objects (with name and image fields) for SET/ADD,
-   * or array of ROM names for DEL
-   * - For "dependencies": array of instance identifiers (name or UUID)
-   * - For "sched_priority": SchedPriority enum value ("normal", "medium",
-   * "high", "admin")
+   * - For "quota_policy": VolumeQuotaPolicy enum value ("static", "dynamic")
+   * (SET only)
+   * - For "delete_lock": boolean (SET only)
    */
   value?: unknown;
 }
@@ -7961,32 +8332,21 @@ export interface UpdateVolumesRequestItem {
    */
   prop: MutableVolumeProperty;
   /**
-   * The operation to perform.
+   * The operation to perform. Defaults to `set`.
    */
-  op: MutableVolumeOperation;
+  op?: MutableVolumeOperation;
   /**
    * The value for the update operation. The type depends on the property and
    * operation:
-   * - For "image": string
-   * - For "args": string or array of strings
-   * - For "env": object (for SET/ADD) or string/array of strings (for DEL)
-   * - For "memory_mb": integer
-   * - For "vcpus": integer
-   * - For "scale_to_zero": object with cooldown_time_ms, policy, and stateful
-   * fields
+   * - For "size_mb": integer, the new size in MiB (SET only). Only volumes on a
+   * filesystem that the host shares as a directory (such as `virtiofs`) can be
+   * resized, and not volumes created with `host_path`. For any other volume
+   * (such as `ext4`), the update fails with "Resizing volume not supported".
+   * The new size cannot be below the space the volume uses.
    * - For "tags": array of strings
-   * - For "delete_lock": boolean
-   * - For "schedules": array of schedule objects (with name, when, action, and
-   * optional args fields).
-   * Use action "exec" together with args to execute a command at the scheduled
-   * time.
-   * - For "autokill": object with time_ms and num_requests fields
-   * - For "hostname": string (valid DNS label)
-   * - For "roms": array of ROM objects (with name and image fields) for SET/ADD,
-   * or array of ROM names for DEL
-   * - For "dependencies": array of instance identifiers (name or UUID)
-   * - For "sched_priority": SchedPriority enum value ("normal", "medium",
-   * "high", "admin")
+   * - For "quota_policy": VolumeQuotaPolicy enum value ("static", "dynamic")
+   * (SET only)
+   * - For "delete_lock": boolean (SET only)
    */
   value?: unknown;
 }
@@ -8013,6 +8373,10 @@ export interface UpdateVolumesResponse {
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
