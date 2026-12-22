@@ -971,6 +971,11 @@ export interface Certificate {
    */
   created_at: string;
   /**
+   * The UUID of the user that owns the certificate. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
+  /**
    * The common name (CN) field from the certificate's subject.
    *
    * This is typically the primary domain name that the certificate is issued
@@ -1550,6 +1555,11 @@ export interface Image {
    */
   created_at: string;
   /**
+   * The UUID of the user that owns the image. Only returned to callers
+   * with the `root` permission. Not returned by the image store.
+   */
+  owner?: string;
+  /**
    * Whether the image is an initrd or ROM.
    */
   initrd_or_rom: boolean;
@@ -1732,6 +1742,11 @@ export interface PinImagesResponseImage {
    * The time the image was created. Only set on success.
    */
   created_at?: string;
+  /**
+   * The UUID of the user that owns the image. Only set on success, and
+   * only for callers with the `root` permission.
+   */
+  owner?: string;
   /**
    * The current state of the image (e.g. `ready`). Only set on success.
    */
@@ -3704,6 +3719,11 @@ export interface Instance {
    * The time the instance was created.
    */
   created_at: string;
+  /**
+   * The UUID of the user that owns the instance. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
   /**
    * The state of the instance. This indicates the current state of the
    * instance, such as whether it is running, stopped, or in an error state.
@@ -6654,6 +6674,11 @@ export interface ServiceGroup {
    */
   created_at: string;
   /**
+   * The UUID of the user that owns the service. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
+  /**
    * Indicates if the service will stay remain even after the last instance
    * detached. If this is set to false, the service will be deleted when the
    * last instance detached from it. If this is set to true, the service will
@@ -8461,6 +8486,11 @@ export interface Volume {
    * The time the volume was created.
    */
   created_at: string;
+  /**
+   * The UUID of the user that owns the volume. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
   /**
    * Current state of the volume.
    */
