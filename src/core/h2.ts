@@ -58,6 +58,7 @@ interface Entry {
   session: ClientHttp2Session;
   inFlight: number;
   idleSince: number;
+  http1: boolean;
 }
 
 interface Waiting {
@@ -125,6 +126,10 @@ export function createDirectSender(
   const sessions = new Map<string, Entry>();
   const http1Origins = new Set<string>();
   const tlsSessions = new Map<string, Buffer>();
+  const http1Only = (origin: string, entry: Entry) => {
+    entry.http1 = true;
+    http1Origins.add(origin);
+  };
 
   const sweepMs = Math.max(5, Math.min(stallTimeoutMs, idleTimeoutMs) / SWEEPS_PER_TIMEOUT);
   const stallSweeps = Math.ceil(stallTimeoutMs / sweepMs);
@@ -175,14 +180,14 @@ export function createDirectSender(
         return socket;
       },
     });
-    const entry: Entry = { session, inFlight: 0, idleSince: sweeps };
+    const entry: Entry = { session, inFlight: 0, idleSince: sweeps, http1: false };
     const drop = () => {
       if (sessions.get(origin) === entry) sessions.delete(origin);
     };
     function failedConnect(error: unknown) {
       drop();
       if ((error as { code?: unknown })?.code === "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL") {
-        http1Origins.add(origin);
+        http1Only(origin, entry);
       } else {
         cache?.forget(host);
       }
@@ -221,7 +226,7 @@ export function createDirectSender(
       clearTimeout(timer);
       connected = true;
       if (session.alpnProtocol !== "h2") {
-        http1Origins.add(origin);
+        http1Only(origin, entry);
         session.destroy();
       }
     });
@@ -303,10 +308,10 @@ export function createDirectSender(
       const fail = (error: unknown) => {
         if (!settle()) return;
         if (signal?.aborted) reject(signal.reason);
-        else if (http1Origins.has(origin)) resolve("not-sent");
+        else if (entry.http1) resolve("not-sent");
         else if (stream.rstCode !== NGHTTP2_REFUSED_STREAM) reject(sessionError(error));
         else {
-          const next = retry(entry, retries);
+          const next = http1Origins.has(origin) ? undefined : retry(entry, retries);
           resolve(next ? attempt(origin, headers, init, next) : "not-sent");
         }
       };

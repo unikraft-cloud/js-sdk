@@ -3,6 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
 import {
   constants,
   createSecureServer,
@@ -133,6 +134,38 @@ async function listenH2(handler: Handler = ok, onSession?: (session: Http2Sessio
       await new Promise((resolve) => server.close(resolve));
     },
   };
+}
+
+async function listenFront(to: number) {
+  const pairs = new Set<[Socket, Socket]>();
+  const front = {
+    to,
+    port: 0,
+    freeze: () => {
+      for (const [socket] of pairs) socket.unpipe().pause();
+    },
+    thaw: () => {
+      for (const [socket, onward] of pairs) socket.pipe(onward);
+    },
+    close: () => {
+      for (const pair of pairs) for (const end of pair) end.destroy();
+      server.close();
+    },
+  };
+  const server = createTcpServer((socket) => {
+    const onward = connectTcp(front.to, "127.0.0.1");
+    pairs.add([socket, onward]);
+    for (const [end, other] of [
+      [socket, onward],
+      [onward, socket],
+    ] as const) {
+      end.on("error", () => {}).on("close", () => other.destroy());
+      end.pipe(other);
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  front.port = (server.address() as AddressInfo).port;
+  return front;
 }
 
 async function directTransport(deps: TransportDeps = {}): Promise<Transport> {
@@ -338,6 +371,57 @@ describe("http2Direct", () => {
         expect(creates()).toBe(10);
       } finally {
         await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { old: "answers", worker: false },
+    { old: "answers", worker: true },
+    { old: "closes", worker: false },
+    { old: "closes", worker: true },
+  ])(
+    "sends a create one time when its connection $old after a new one speaks only HTTP/1.1 (worker: $worker)",
+    async ({ old, worker }) => {
+      let finish: (() => void) | undefined;
+      const server = await listenH2((stream, headers, index) => {
+        if (headers[":method"] !== "POST") return ok(stream, headers, index);
+        stream.session?.goaway(constants.NGHTTP2_NO_ERROR, stream.id);
+        finish = () => (old === "answers" ? ok(stream, headers, index) : stream.session?.destroy());
+      });
+      const http1 = vi.fn((_request: unknown, response: ServerResponse) => {
+        response.end(JSON.stringify({ status: "success", op_time_us: 1 }));
+      });
+      const http1Server = createHttpsServer({ key, cert }, http1);
+      await new Promise<void>((resolve) => http1Server.listen(0, "127.0.0.1", resolve));
+      const front = await listenFront(server.port);
+      const api = new UnikraftCloud({
+        token: "t",
+        baseUrl: `https://127.0.0.1:${front.port}`,
+        http2Direct: true,
+        http2Worker: worker,
+      }).api.platform.instances;
+
+      try {
+        await workerCarriesRequests(server, api);
+        front.to = (http1Server.address() as AddressInfo).port;
+        const create = api.request({ method: "POST", path: "/v1/instances" }).then(
+          () => "answered",
+          () => "failed",
+        );
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        await api.request({ method: "GET", path: "/" });
+        finish?.();
+
+        await expect(create).resolves.toBe(old === "answers" ? "answered" : "failed");
+        expect(http1.mock.calls.map(([request]) => (request as { method: string }).method)).toEqual(
+          ["GET"],
+        );
+      } finally {
+        await server.close();
+        http1Server.closeAllConnections();
+        http1Server.close();
+        front.close();
       }
     },
   );

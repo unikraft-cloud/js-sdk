@@ -59,6 +59,7 @@ let session;
 let tlsTicket;
 let inFlight = 0;
 let http1 = false;
+const entries = new WeakMap();
 const streams = new Map();
 
 function lookup(hostname, options, callback) {
@@ -95,12 +96,18 @@ function connect() {
       return socket;
     },
   });
+  const entry = { http1: false };
+  entries.set(s, entry);
   const drop = () => { if (session === s) session = undefined; };
+  const http1Only = () => {
+    http1 = true;
+    entry.http1 = true;
+    post({ t: "http1" });
+  };
   const failedConnect = (error) => {
     drop();
     if (error && error.code === "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL") {
-      http1 = true;
-      post({ t: "http1" });
+      http1Only();
     } else {
       address = undefined;
       post({ t: "forget" });
@@ -117,8 +124,7 @@ function connect() {
     clearTimeout(timer);
     connected = true;
     if (s.alpnProtocol !== "h2") {
-      http1 = true;
-      post({ t: "http1" });
+      http1Only();
       s.destroy();
       return;
     }
@@ -156,6 +162,7 @@ function attempt(id, headers, body, retries) {
     post({ t: "err", id, m: String(error.message), c: error.code });
     return;
   }
+  const entry = entries.get(s);
   inFlight++;
   streams.set(id, stream);
   const chunks = [];
@@ -171,9 +178,9 @@ function attempt(id, headers, body, retries) {
   };
   const fail = (error) => {
     if (!settle()) return;
-    if (http1) return post({ t: "not-sent", id });
+    if (entry.http1) return post({ t: "not-sent", id });
     if (stream.rstCode === NGHTTP2_REFUSED_STREAM) {
-      const next = retry(s, retries);
+      const next = http1 ? undefined : retry(s, retries);
       return next ? attempt(id, headers, body, next) : post({ t: "not-sent", id });
     }
     const cause = sessionError(error);
@@ -250,6 +257,12 @@ export function createWorkerSender(
     }
   }
 
+  function rest({ worker, pending, retired }: WorkerEntry): void {
+    if (pending.size > 0) return;
+    if (retired) worker.terminate().catch(() => {});
+    else worker.unref();
+  }
+
   function start(origin: string): WorkerEntry {
     const { hostname, port } = new URL(origin);
     const host = hostname.replace(/^\[(.*)\]$/, "$1");
@@ -265,26 +278,26 @@ export function createWorkerSender(
     const entry: WorkerEntry = { worker, up: false, retired: false, pending: new Map() };
     workers.set(origin, entry);
 
-    const retire = (settle: (pending: Pending) => void) => {
-      if (entry.retired && entry.pending.size === 0) return;
+    const die = (error: unknown) => {
       entry.retired = true;
-      for (const pending of entry.pending.values()) settle(pending);
+      for (const pending of entry.pending.values()) pending.reject(error);
       entry.pending.clear();
     };
-    const die = (error: unknown) => retire((pending) => pending.reject(error));
     worker.on("message", (m: FromWorker) => {
       if (m.t === "up") {
         entry.up = true;
       } else if (m.t === "http1") {
-        retire((pending) => pending.resolve("not-sent"));
-        worker.terminate().catch(() => {});
+        // The worker still reports each request that it has. The host can answer
+        // one of them on an older connection, and a second send would repeat it.
+        entry.retired = true;
+        rest(entry);
       } else if (m.t === "forget") {
         cache?.forget(host);
       } else {
         const pending = entry.pending.get(m.id);
         if (!pending) return;
         entry.pending.delete(m.id);
-        if (entry.pending.size === 0) worker.unref();
+        rest(entry);
         if (m.t === "res") pending.resolve(toResponse(m.s, Buffer.from(m.b)));
         else if (m.t === "not-sent") pending.resolve("not-sent");
         else pending.reject(Object.assign(new Error(m.m), m.c ? { code: m.c } : {}));
@@ -330,8 +343,8 @@ export function createWorkerSender(
       if (signal) {
         onAbort = () => {
           if (!entry.pending.delete(id)) return;
-          if (entry.pending.size === 0) entry.worker.unref();
           entry.worker.postMessage({ t: "cancel", id } satisfies ToWorker);
+          rest(entry);
           reject(signal.reason);
         };
         signal.addEventListener("abort", onAbort, { once: true });
