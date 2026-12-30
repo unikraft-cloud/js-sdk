@@ -322,6 +322,7 @@ export function createDirectSender(
       const chunks: Buffer[] = [];
       let length = 0;
       let status = 0;
+      let declared: number | undefined;
       let settled = false;
       let onAbort: (() => void) | undefined;
       const wait: Waiting = {
@@ -332,7 +333,9 @@ export function createDirectSender(
           ping(entry, origin);
         },
       };
-      waiting.add(wait);
+      // Only the timer of the stream itself sees the progress of an upload.
+      if (init.body === undefined) waiting.add(wait);
+      else stream.setTimeout(stallTimeoutMs, wait.expire);
       startSweeper();
       const settle = (answered = false) => {
         if (settled) return false;
@@ -373,6 +376,9 @@ export function createDirectSender(
       }
       stream.on("response", (h: IncomingHttpHeaders) => {
         status = Number(h[":status"]);
+        if (h["content-length"] !== undefined && init.method !== "HEAD" && status !== 304) {
+          declared = Number(h["content-length"]);
+        }
         wait.seen = sweeps;
       });
       stream.on("data", (chunk: Buffer) => {
@@ -381,10 +387,15 @@ export function createDirectSender(
         wait.seen = sweeps;
       });
       stream.on("end", () => {
-        // Node ends a stream with no error when its connection closes, or
-        // when the server cancels it. Only the reset code tells such an end
-        // from the end of a whole answer.
-        if (status === 0 || stream.rstCode !== NGHTTP2_NO_ERROR) {
+        // Node ends a stream with no error when its connection closes, or when
+        // the server resets it with CANCEL or NO_ERROR. A closed connection and
+        // a CANCEL leave a reset code. After a NO_ERROR, only a content-length
+        // can show that the body is not whole.
+        if (
+          status === 0 ||
+          stream.rstCode !== NGHTTP2_NO_ERROR ||
+          (declared !== undefined && length !== declared)
+        ) {
           fail(new Error(`${origin} closed the stream before its end (code ${stream.rstCode}).`));
           return;
         }

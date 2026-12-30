@@ -207,6 +207,7 @@ function attempt(id, headers, body, retries) {
   const chunks = [];
   let length = 0;
   let status = 0;
+  let declared;
   let settled = false;
   const settle = (answered = false) => {
     if (settled) return false;
@@ -241,10 +242,13 @@ function attempt(id, headers, body, retries) {
     stream.close(NGHTTP2_CANCEL);
     ping(s);
   });
-  stream.on("response", (h) => { status = Number(h[":status"]); });
+  stream.on("response", (h) => {
+    status = Number(h[":status"]);
+    if (h["content-length"] !== undefined && headers[":method"] !== "HEAD" && status !== 304) declared = Number(h["content-length"]);
+  });
   stream.on("data", (chunk) => { chunks.push(chunk); length += chunk.length; });
   stream.on("end", () => {
-    if (status === 0 || stream.rstCode !== NGHTTP2_NO_ERROR) {
+    if (status === 0 || stream.rstCode !== NGHTTP2_NO_ERROR || (declared !== undefined && length !== declared)) {
       return fail(new Error(origin + " closed the stream before its end (code " + stream.rstCode + ")."));
     }
     if (!settle(true)) return;

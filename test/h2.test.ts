@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectSender } from "../src/core/h2.js";
 import { createWorkerSender } from "../src/core/h2-worker.js";
 import {
+  cachedLookup,
   createTransport,
   type LookupAddress,
   type LookupFunction,
@@ -67,7 +68,9 @@ const ok: Handler = (stream) => {
 };
 
 const byPath: Handler = (stream, headers, index) => {
-  if (headers[":path"] === "/missing") {
+  if (headers[":path"] === "/unchanged") {
+    stream.respond({ ":status": 304, "content-length": 20 }, { endStream: true });
+  } else if (headers[":path"] === "/missing") {
     stream.respond({ ":status": 404, "content-type": "application/json" });
     stream.end(JSON.stringify({ status: "error", message: "no such instance" }));
   } else if (headers[":path"] === "/bytes") {
@@ -284,6 +287,10 @@ describe("http2Direct", () => {
         kind: "http",
         status: 404,
         message: "no such instance",
+      });
+      await expect(api.request({ method: "GET", path: "/unchanged" })).rejects.toMatchObject({
+        kind: "http",
+        status: 304,
       });
       await expect(api.bytes({ method: "GET", path: "/bytes" })).resolves.toEqual(
         new Uint8Array([0, 1, 255]),
@@ -565,6 +572,27 @@ describe("http2Direct", () => {
     },
   );
 
+  it("does not fail a slow upload that still makes progress", async () => {
+    const server = await listenH2((stream, headers, index) => {
+      const timer = setInterval(() => stream.resume(), 20);
+      stream.on("data", () => stream.pause());
+      stream.on("end", () => {
+        clearInterval(timer);
+        ok(stream, headers, index);
+      });
+    });
+    const { direct } = await directTransport({ direct: { stallTimeoutMs: 200 } });
+    const url = `https://127.0.0.1:${server.port}/`;
+
+    try {
+      await expect(
+        direct?.send(url, { method: "PUT", headers: {}, body: "x".repeat(512 * 1024) }),
+      ).resolves.toMatchObject({ status: 200 });
+    } finally {
+      await server.close();
+    }
+  });
+
   it.each([
     { thread: "the main thread", worker: false },
     { thread: "the worker", worker: true },
@@ -776,6 +804,33 @@ describe("http2Direct", () => {
     },
   );
 
+  it.each([
+    { thread: "the main thread", worker: false },
+    { thread: "the worker", worker: true },
+  ])(
+    "fails a request on $thread when the server resets the stream with NO_ERROR before the whole body",
+    async ({ worker }) => {
+      const server = await listenH2((stream) => {
+        stream.respond({ ":status": 200, "content-length": 20 });
+        stream.write("part", () => stream.destroy());
+      });
+      const sender = worker
+        ? createWorkerSender(notSent, Worker, { cache: cachedLookup(async () => loopback) })
+        : (await directTransport()).direct;
+      const url = `https://api.metro.test:${server.port}/`;
+
+      try {
+        await vi.waitFor(() =>
+          expect(sender?.send(url, { method: "GET", headers: {} })).rejects.toThrow(
+            /closed the stream before its end \(code 0\)/,
+          ),
+        );
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
   it("rejects with the reason of an aborted signal and resets the stream", async () => {
     let reset: Promise<number> | undefined;
     const server = await listenH2((stream) => {
@@ -925,6 +980,10 @@ describe("http2Worker", () => {
         kind: "http",
         status: 404,
         message: "no such instance",
+      });
+      await expect(api.request({ method: "GET", path: "/unchanged" })).rejects.toMatchObject({
+        kind: "http",
+        status: 304,
       });
       await expect(api.bytes({ method: "GET", path: "/bytes" })).resolves.toEqual(
         new Uint8Array([0, 1, 255]),
