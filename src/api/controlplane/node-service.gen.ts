@@ -8,7 +8,9 @@ import type * as models from "./models.gen.js";
  */
 export class NodeServiceApi extends ApiClient {
   /**
-   * Delete Node Nodes
+   * Delete one or more nodes.
+   *
+   * Batch deletion of nodes by their identifiers.
    */
   destroyNode(
     params: {
@@ -30,7 +32,11 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * Delete Node Node by UUID
+   * Destroy (delete) a node by its UUID.
+   *
+   * Deprovisions and deletes the node. The node will transition to
+   * DEPROVISIONING state and then be removed. If the node has a delete lock,
+   * this operation will fail unless the lock is first removed.
    */
   destroyNodeByUuid(
     uuid: string,
@@ -51,7 +57,7 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * Get Node Node by UUID
+   * Get a single node by its UUID.
    */
   getNodeByUuid(uuid: string, params: CallOptions = {}): Promise<models.ListNodesResponse> {
     return this.request<models.ListNodesResponse>(
@@ -64,7 +70,10 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * List Machine Types
+   * List available machine types for a provider.
+   *
+   * Returns the machine types (instance types) available for provisioning
+   * on the specified cloud provider.
    */
   listMachineTypes(
     cloudprovider: models.CloudProvider,
@@ -85,7 +94,10 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * List Node Nodes
+   * Get one or more nodes.
+   *
+   * Returns nodes matching the specified filters. If no filters are
+   * provided, all nodes are returned.
    */
   listNodes(
     params: {
@@ -117,7 +129,10 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * List Regions
+   * List available regions for a provider.
+   *
+   * Returns the regions available for provisioning on the specified cloud
+   * provider, including availability zone information.
    */
   listRegions(
     cloudprovider: models.CloudProvider,
@@ -133,7 +148,11 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * Create Node Node
+   * Create a new node.
+   *
+   * Creates a new compute node on the specified cloud provider. The node
+   * will go through provisioning (PROVISIONING state) and configuration
+   * (CONFIGURING state) before becoming ready (READY state) for use.
    */
   provisionNode(
     params: {
@@ -151,7 +170,10 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * Update Node Node by UUID
+   * Update a node by its UUID.
+   *
+   * Updates mutable properties of a node such as tags, delete lock,
+   * or SSH keys.
    */
   updateNodeByUuid(
     uuid: string,
@@ -170,7 +192,9 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * Update Node Nodes
+   * Update one or more nodes.
+   *
+   * Batch update of mutable properties for multiple nodes.
    */
   updateNodes(
     params: {
@@ -196,7 +220,10 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * Wait for Node Node State by UUID
+   * Wait for a node to reach a specific state.
+   *
+   * Blocks until the specified node reaches one of the desired states
+   * or the timeout is reached.
    */
   waitNodeByUuid(
     uuid: string,
@@ -219,7 +246,7 @@ export class NodeServiceApi extends ApiClient {
   }
 
   /**
-   * Wait for Node Nodes States
+   * Wait for multiple nodes to reach specific states.
    */
   waitNodes(
     params: {

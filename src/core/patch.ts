@@ -17,7 +17,7 @@ export type PatchOp = "set" | "add" | "del";
 /** One `{ prop, op, value }` triple, as the API models an update. */
 export interface PatchItem<P extends string = string> {
   prop: P;
-  op: PatchOp;
+  op?: PatchOp;
   value?: unknown;
 }
 
