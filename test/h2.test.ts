@@ -1385,9 +1385,21 @@ describe("http2Wire", () => {
       bytes: "000006010400000001880f0d023130" + "00000400010000000170617274",
       error: /closed the stream before its end/,
     },
+    { answer: "a PING that is too long", bytes: `000010060000000000${"00".repeat(16)}` },
+    { answer: "a SETTINGS that is cut", bytes: "000005040000000000" + "0003000000" },
+    {
+      answer: "an index of an empty table",
+      bytes: "000002010500000001" + "88be",
+      error: /header block that the SDK cannot read/,
+    },
+    {
+      answer: "a text that is cut",
+      bytes: "000004010500000001" + "88005f61",
+      error: /header block that the SDK cannot read/,
+    },
     {
       answer: "a header block that does not end",
-      bytes: "000000010000000001" + "000000090000000001".repeat(64),
+      bytes: `000000010000000001${"000000090000000001".repeat(64)}`,
       error: /header block that is too long/,
     },
   ])("fails the request, and not the process, on $answer", async ({ bytes, error }) => {
@@ -1397,7 +1409,7 @@ describe("http2Wire", () => {
 
     try {
       const sent = sendDirect(await directTransport({ http2Wire: true }), server.url);
-      await expect(sent).rejects.toThrow(error ?? /sent a frame that is too short/);
+      await expect(sent).rejects.toThrow(error ?? /sent a frame of a wrong size/);
     } finally {
       await server.close();
     }
@@ -1407,8 +1419,10 @@ describe("http2Wire", () => {
     { answer: "no status", bytes: "000001010400000001" + "90" },
     { answer: "a status below 100", bytes: "000005010400000001" + "0803303939" },
     { answer: "a 1xx status at its end", bytes: "000005010500000001" + "0803313033" },
-    { answer: "an index of an empty table", bytes: "000002010500000001" + "88be" },
-    { answer: "a text that is cut", bytes: "000004010500000001" + "88005f61" },
+    {
+      answer: "a first field that is not the status",
+      bytes: "00000a010500000001" + "0004" + "782d6964" + "03323030",
+    },
     {
       answer: "trailers that do not end the stream",
       bytes: "000001010400000001" + "88" + "000001010400000001" + "88",

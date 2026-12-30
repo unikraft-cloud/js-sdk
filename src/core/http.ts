@@ -481,8 +481,7 @@ export class ApiClient {
   }
 
   async #prepare(args: RequestArgs, options: CallOptions, accept: string): Promise<Prepared> {
-    const base =
-      options.baseUrl === undefined ? this.baseUrl : stripTrailingSlashes(options.baseUrl);
+    const base = stripTrailingSlashes(options.baseUrl ?? this.baseUrl);
     const method = args.method.toUpperCase();
     const hasBody =
       method !== "GET" && method !== "HEAD" && args.body !== undefined && args.body !== null;

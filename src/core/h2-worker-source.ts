@@ -436,13 +436,8 @@ const FLOW_CONTROL_ERROR = 0x3;
 const FRAME_SIZE_ERROR = 0x6;
 const REFUSED_STREAM = 0x7;
 const CANCEL = 0x8;
+const COMPRESSION_ERROR = 0x9;
 const ENHANCE_YOUR_CALM = 0xb;
-const SHORTEST_PAYLOAD = new Map([
-    [RST_STREAM, 4],
-    [PING, 8],
-    [GOAWAY, 8],
-    [WINDOW_UPDATE, 4],
-]);
 const FRAME_HEADER = 9;
 const DEFAULT_WINDOW = 65_535;
 const MAX_WINDOW = 0x7fff_ffff;
@@ -473,6 +468,7 @@ const STATIC_NAMES = new Map([
 const STATIC_STATUS = [200, 204, 206, 304, 400, 404, 500];
 const FIRST_STATUS_INDEX = 8;
 const LAST_STATUS_INDEX = 14;
+const STATUS_NAMES = new Set([":status", "\\xb8\\x84\\x8d\\x36\\xa3"]);
 const LAST_STATIC_INDEX = 61;
 const STATIC_TABLE_LENGTH = 61;
 const FIELD_NAME = /^:?[!#$%&'*+\\-.^_\`|~0-9a-z]+$/;
@@ -671,7 +667,7 @@ function readAnswer(block) {
         if (byte & 0x80) {
             const index = fields.integer(7);
             if (index === 0 || index > LAST_STATIC_INDEX)
-                return {};
+                return undefined;
             if (first)
                 answer.status = STATIC_STATUS[index - FIRST_STATUS_INDEX];
             first = false;
@@ -679,10 +675,11 @@ function readAnswer(block) {
         }
         const nameIndex = fields.integer((byte & 0xc0) === 0x40 ? 6 : 4);
         if (nameIndex > LAST_STATIC_INDEX)
-            return {};
+            return undefined;
         const name = nameIndex === 0 ? fields.string().bytes.toString("latin1") : "";
         if (first) {
-            const isStatus = nameIndex === 0 || (nameIndex >= FIRST_STATUS_INDEX && nameIndex <= LAST_STATUS_INDEX);
+            const isStatus = STATUS_NAMES.has(name) ||
+                (nameIndex >= FIRST_STATUS_INDEX && nameIndex <= LAST_STATUS_INDEX);
             const digits = fields.digits();
             if (isStatus && digits.length === 3)
                 answer.status = Number(digits);
@@ -697,7 +694,7 @@ function readAnswer(block) {
             fields.string();
         }
     }
-    return fields.at === block.length ? answer : {};
+    return fields.at === block.length ? answer : undefined;
 }
 function huffmanDigits(value) {
     let digits = "";
@@ -1110,8 +1107,8 @@ class WireSession {
         }
     }
     #frame(type, flags, id, payload) {
-        if (payload.length < (SHORTEST_PAYLOAD.get(type) ?? 0)) {
-            this.#fail(FRAME_SIZE_ERROR, "The server sent a frame that is too short.");
+        if (!hasValidSize(type, payload.length)) {
+            this.#fail(FRAME_SIZE_ERROR, "The server sent a frame of a wrong size.");
             return;
         }
         if (this.#headerBlock && type !== CONTINUATION) {
@@ -1247,7 +1244,12 @@ class WireSession {
             return;
         const hasStatus = stream.status !== 0;
         if (!hasStatus) {
-            const { status, length } = readAnswer(parts.length === 1 ? parts[0] : Buffer.concat(parts));
+            const answer = readAnswer(parts.length === 1 ? parts[0] : Buffer.concat(parts));
+            if (!answer) {
+                this.#fail(COMPRESSION_ERROR, "The server sent a header block that the SDK cannot read.");
+                return;
+            }
+            const { status, length } = answer;
             if (status === undefined || status < 100 || (status < 200 && endStream)) {
                 this.#refuseAnswer(stream);
                 return;
@@ -1271,6 +1273,21 @@ class WireSession {
         stream.emit("end");
         if (stream.writableFinished)
             this.#forget(stream);
+    }
+}
+function hasValidSize(type, size) {
+    switch (type) {
+        case RST_STREAM:
+        case WINDOW_UPDATE:
+            return size === 4;
+        case PING:
+            return size === 8;
+        case GOAWAY:
+            return size >= 8;
+        case SETTINGS:
+            return size % 6 === 0;
+        default:
+            return true;
     }
 }
 function unpad(payload) {

@@ -49,7 +49,7 @@ export class Session {
   /** The single endpoint every scope collapses to, when one was named. */
   readonly pinned?: MetroEndpoint;
 
-  #plugins?: ApiClient;
+  #plugins?: { client: ApiClient; fetch: typeof globalThis.fetch };
   #metros?: MetrosApi;
   #discovery?: Promise<MetroEndpoint[]>;
   /** The endpoints discovery reported, by metro code. */
@@ -64,10 +64,15 @@ export class Session {
       ({ metro: config.defaultMetro, baseUrl: config.platform.baseUrl } as MetroEndpoint);
   }
 
-  /** The one client that all the plugin APIs of this session go through. */
+  /** The client that all the plugin APIs of this session share. */
   get plugins(): ApiClient {
-    this.#plugins ??= new ApiClient(this.platform);
-    return this.#plugins;
+    const { fetch } = globalThis;
+    // An `ApiClient` keeps the global `fetch` that it finds, and a test can
+    // replace that one between two sandboxes.
+    if (this.#plugins?.fetch !== fetch) {
+      this.#plugins = { client: new ApiClient(this.platform), fetch };
+    }
+    return this.#plugins.client;
   }
 
   /**
