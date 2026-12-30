@@ -48,7 +48,7 @@ import {
   withoutClientConfig,
   withSandboxPlugin,
 } from "./options.js";
-import { CollectedOutput, nextWait } from "./output.js";
+import { CollectedOutput, longestWait, nextWait } from "./output.js";
 import type {
   ConnectSandboxOptions,
   CreateSandboxOptions,
@@ -319,11 +319,15 @@ export class Sandbox implements AsyncDisposable {
 
   /**
    * Run a command, wait for it to exit, and return its output. One request for
-   * a command that exits within {@link MAX_WAIT_SLICE_S} seconds: the start
-   * request holds the plugin until the command exits, carries its exit code
-   * and output back, and forgets the record. A longer command continues in
-   * waits of at most {@link MAX_WAIT_SLICE_S} seconds, then costs the exit code
-   * and the logs together, and the delete.
+   * a command that exits in the first wait: the start request holds the plugin
+   * until the command exits, carries its exit code and output back, and forgets
+   * the record. A longer command continues in more waits, then costs the exit
+   * code and the logs together, and the delete. A wait takes at most
+   * {@link MAX_WAIT_SLICE_S} seconds. Unless you set `keep`, the first wait
+   * ends at least 5 seconds before `timeoutSeconds` runs out, or halfway to it
+   * for a timeout of less than 10 seconds. A timeout of 5 seconds or less has
+   * one wait. On a plugin from 1.4.0 on, the same limits apply to each later
+   * wait, for the time that is left.
    *
    * A sandbox plugin holds only so much unread output for each command (16 MiB
    * at most), and a command whose unread output fills that share waits until a
@@ -429,8 +433,8 @@ export class Sandbox implements AsyncDisposable {
     let readAt = Date.now();
     for (;;) {
       await output.release(call);
-      const seconds = deadline === undefined ? wait : Math.min(wait, secondsUntil(deadline));
-      if (await command.waitSlice(seconds, call)) return;
+      if (deadline !== undefined) wait = Math.min(wait, longestWait(secondsUntil(deadline)));
+      if (await command.waitSlice(wait, call)) return;
       if (deadline !== undefined && secondsUntil(deadline) <= 0) return;
       const [state, logs] = await Promise.all([
         command.inspect(call),
@@ -442,22 +446,14 @@ export class Sandbox implements AsyncDisposable {
     }
   }
 
-  /**
-   * Start a command and hold the request until it exits or the first wait slice
-   * ends. The slice is the caller's whole timeout when that is shorter. A
-   * deadline that has already passed sends nothing and reports no start, so the
-   * plain path polls once, as `timeoutSeconds: 0` asks.
-   */
   async #startBlocking(
     request: sandboxModels.RunCommandRequest,
     deadline: number | undefined,
     keep: boolean,
     call: CallOptions,
   ): Promise<sandboxModels.RunCommandData | undefined> {
-    const slice =
-      deadline === undefined
-        ? MAX_WAIT_SLICE_S
-        : Math.min(MAX_WAIT_SLICE_S, secondsUntil(deadline));
+    const left = deadline === undefined ? Number.POSITIVE_INFINITY : secondsUntil(deadline);
+    const slice = keep ? Math.min(MAX_WAIT_SLICE_S, left) : longestWait(left);
     if (slice <= 0) return undefined;
     return this.#run(
       {

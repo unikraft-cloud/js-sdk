@@ -526,6 +526,20 @@ test.each([
     exitcode: null,
   },
   {
+    what: "exits just before the timeout, with `keep`",
+    exitsAfterS: 7,
+    opts: { timeoutSeconds: 10, keep: true },
+    requests: [["POST", 10]],
+    exitcode: 0,
+  },
+  {
+    what: "times out soon after the first slice",
+    exitsAfterS: 600,
+    opts: { timeoutSeconds: 30 },
+    requests: [["POST", 25], ["POST", 5], ["GET"], ["GET"]],
+    exitcode: null,
+  },
+  {
     what: "times out past one slice",
     exitsAfterS: 600,
     opts: { timeoutSeconds: 120 },
@@ -570,14 +584,14 @@ test.each([
     expect(
       calls.map((c) => [c.method, ...(held(c.body) === undefined ? [] : [held(c.body)])]),
     ).toEqual(requests);
-    // Every start closes stdin, the plain one too. `forget` rides on every
-    // start that holds the request, and only there, because the plugin answers
-    // 400 to it on a plain start. It does nothing on a timeout, so the record
-    // of a timed-out command survives, as `requests` shows: no `DELETE` follows
-    // an `exitcode: null`.
+    // Every start closes stdin, the plain one too. Without `keep`, `forget`
+    // rides on every start that holds the request, and only there, because the
+    // plugin answers 400 to it on a plain start. It does nothing on a timeout,
+    // so the record of a timed-out command survives, as `requests` shows: no
+    // `DELETE` follows an `exitcode: null`.
     const start = calls[0]?.body;
     expect(start?.stdin_eof).toBe(true);
-    expect(start?.forget).toBe(held(start) === undefined ? undefined : true);
+    expect(start?.forget).toBe(held(start) === undefined || opts.keep ? undefined : true);
   },
 );
 
@@ -640,29 +654,41 @@ test.each([
     what: "writes more than one page to a volume and runs past one slice",
     plugin: { bytes: 1024 * 1024, bytesPerS: 16 * 1024, page: 64 * 1024 },
   },
-])("6d. `exec` returns all the output of a command that $what", async ({ plugin }) => {
-  vi.useFakeTimers();
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const { calls, fetchImpl, gone } = releasingPlugin(plugin);
-  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: fetchImpl });
-  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
-  calls.length = 0;
+  {
+    what: "fills its share of memory with a timeout shorter than one slice",
+    plugin: { bytes: 128 * 1024, bytesPerS: 64 * 1024, ceiling: 64 * 1024 },
+    timeoutSeconds: 30,
+  },
+  {
+    what: "fills its share of memory in the last wait before the timeout",
+    plugin: { bytes: 66 * 1024, bytesPerS: 1024, ceiling: 64 * 1024 },
+    timeoutSeconds: 100,
+  },
+])(
+  "6d. `exec` returns all the output of a command that $what",
+  async ({ plugin, timeoutSeconds = 600 }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { calls, fetchImpl, gone } = releasingPlugin(plugin);
+    const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: fetchImpl });
+    const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+    calls.length = 0;
 
-  // Without a release the command never exits. The timeout makes such a
-  // regression fail on the assertions below, and not hang the suite.
-  const res = await sb.exec("x", { timeoutSeconds: 600 });
+    // Without a release the command never exits. The timeout makes such a
+    // regression fail on the assertions below, and not hang the suite.
+    const res = await sb.exec("x", { timeoutSeconds });
 
-  const stream = plugin.stream ?? "stdout";
-  expect(res.exitcode).toBe(0);
-  expect(res[stream]).toHaveLength(plugin.bytes);
-  expect(res[stream]).toBe(new TextDecoder().decode(letters(0, plugin.bytes)));
-  // The plugin ignores `forget` on an answer that leaves output out, so a
-  // record that `exec` does not delete stays in the sandbox.
-  expect(gone()).toBe(true);
-  for (const call of calls) expect(held(call.body) ?? 0).toBeLessThanOrEqual(MAX_WAIT_SLICE_S);
-});
+    const stream = plugin.stream ?? "stdout";
+    expect(res.exitcode).toBe(0);
+    expect(res[stream]).toBe(new TextDecoder().decode(letters(0, plugin.bytes)));
+    // The plugin ignores `forget` on an answer that leaves output out, so a
+    // record that `exec` does not delete stays in the sandbox.
+    expect(gone()).toBe(true);
+    for (const call of calls) expect(held(call.body) ?? 0).toBeLessThanOrEqual(MAX_WAIT_SLICE_S);
+  },
+);
 
 // The 1.4.0 models type both fields as present, so only a runtime test sees
 // that an older plugin leaves them out.

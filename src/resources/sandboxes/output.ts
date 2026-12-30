@@ -24,6 +24,18 @@ const STREAMS: readonly Stream[] = ["stdout", "stderr"];
  */
 export const READ_EVERY_BYTES = 8 * 1024 * 1024;
 
+const RELEASE_MARGIN_S = 5;
+
+/**
+ * A command can fill its share while `exec` waits. The margin before the
+ * deadline lets `exec` release that output, so that the command can still
+ * finish in time.
+ */
+export function longestWait(secondsLeft: number): number {
+  if (secondsLeft <= RELEASE_MARGIN_S) return secondsLeft;
+  return Math.min(MAX_WAIT_SLICE_S, Math.max(secondsLeft - RELEASE_MARGIN_S, secondsLeft / 2));
+}
+
 /**
  * How long `exec` waits for a command to exit before it reads the output
  * again, in seconds.
