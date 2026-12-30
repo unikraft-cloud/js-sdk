@@ -365,12 +365,14 @@ function huffmanDigits(value: Buffer): string {
   return digits;
 }
 
-type StreamEvent = "response" | "data" | "end" | "error";
+type StreamEvent = "response" | "data" | "end" | "error" | "close";
 
 class WireStream implements Http2Stream {
   id = 0;
   rstCode: number | undefined = NO_ERROR;
   body: string | Buffer | undefined;
+  onSent: (() => void) | undefined;
+  writableFinished: boolean;
   sent = 0;
   window = 0;
   status = 0;
@@ -378,7 +380,6 @@ class WireStream implements Http2Stream {
   unacknowledged = 0;
   readonly headers: Record<string, string>;
   readonly endStream: boolean;
-  #timer: ReturnType<typeof setTimeout> | undefined;
   readonly #session: WireSession;
   readonly #listeners: Partial<Record<StreamEvent, (argument?: any) => void>> = {};
 
@@ -386,6 +387,7 @@ class WireStream implements Http2Stream {
     this.#session = session;
     this.headers = headers;
     this.endStream = endStream;
+    this.writableFinished = endStream;
   }
 
   on(event: string, listener: (argument?: any) => void): this {
@@ -397,22 +399,9 @@ class WireStream implements Http2Stream {
     this.#listeners[event]?.(argument);
   }
 
-  setTimeout(ms: number, listener: () => void): void {
-    this.#timer = setTimeout(listener, ms);
-    this.#timer.unref();
-  }
-
-  progress(): void {
-    this.#timer?.refresh();
-  }
-
-  stopTimer(): void {
-    clearTimeout(this.#timer);
-    this.#timer = undefined;
-  }
-
-  end(body: string): void {
+  end(body: string | Buffer, onSent: () => void): void {
     this.body = body;
+    this.onSent = onSent;
   }
 
   close(code: number = NO_ERROR): void {
@@ -440,6 +429,7 @@ class WireSession implements Http2Session {
   readonly #streams = new Map<number, WireStream>();
   readonly #unsent = new Set<WireStream>();
   readonly #blocked = new Set<WireStream>();
+  #lastParts: WireStream[] = [];
   #pings: ((error: Error | null) => void)[] = [];
   #out = new FrameWriter();
   #flushing = false;
@@ -476,7 +466,7 @@ class WireSession implements Http2Session {
     socket.on("close", () => this.destroy());
   }
 
-  on(event: string, listener: (argument?: unknown) => void): this {
+  on(event: string, listener: (argument?: any) => void): this {
     const listeners = this.#listeners[event as SessionEvent];
     if (listeners) listeners.push(listener);
     else this.#listeners[event as SessionEvent] = [listener];
@@ -535,10 +525,7 @@ class WireSession implements Http2Session {
   }
 
   cancel(stream: WireStream, code: number): void {
-    if (this.#unsent.delete(stream)) {
-      stream.stopTimer();
-      return;
-    }
+    if (this.#unsent.delete(stream)) return;
     if (!this.#streams.has(stream.id)) return;
     stream.rstCode = code;
     this.#blocked.delete(stream);
@@ -549,7 +536,6 @@ class WireSession implements Http2Session {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const stream of this.#streams.values()) if (stream.answered) this.cancel(stream, CANCEL);
     this.#endIfDone();
   }
 
@@ -564,9 +550,9 @@ class WireSession implements Http2Session {
     this.#socket.destroy();
     const reason = error ?? this.#closedError();
     for (const stream of streams) {
-      stream.stopTimer();
       stream.rstCode = CANCEL;
       stream.emit("error", reason);
+      stream.emit("close");
     }
     if (error) this.#emit("error", error);
     this.#emitClose();
@@ -630,8 +616,19 @@ class WireSession implements Http2Session {
       this.#unsent.delete(stream);
       this.#open(stream);
     }
-    if (this.#out.length > 0) this.#socket.write(this.#out.take());
+    if (this.#out.length > 0) {
+      const ended = this.#lastParts;
+      if (ended.length > 0) this.#lastParts = [];
+      this.#socket.write(this.#out.take(), () => {
+        for (const stream of ended) this.#uploaded(stream);
+      });
+    }
     this.#endIfDone();
+  }
+
+  #uploaded(stream: WireStream): void {
+    stream.writableFinished = true;
+    if (stream.answered && this.#streams.has(stream.id)) this.#forget(stream);
   }
 
   #open(stream: WireStream): void {
@@ -689,9 +686,9 @@ class WireSession implements Http2Session {
       stream.sent += size;
       stream.window -= size;
       this.#sendWindow -= size;
-      stream.progress();
+      stream.onSent?.();
       if (last) {
-        if (stream.answered) this.#forget(stream);
+        this.#lastParts.push(stream);
         return;
       }
     }
@@ -704,8 +701,8 @@ class WireSession implements Http2Session {
   }
 
   #forget(stream: WireStream): void {
-    stream.stopTimer();
     this.#streams.delete(stream.id);
+    stream.emit("close");
     if (this.#unsent.size > 0) this.#schedule();
     this.#endIfDone();
   }
@@ -714,7 +711,9 @@ class WireSession implements Http2Session {
     if (this.closed && !this.destroyed && this.#streams.size === 0 && this.#unsent.size === 0) {
       this.#goAway(NO_ERROR);
       this.destroyed = true;
-      this.#socket.destroySoon();
+      // Not `destroySoon`: when a frame arrives for a closed socket, the kernel
+      // drops the unsent end of an upload.
+      this.#socket.end();
       this.#emitClose();
     }
   }
@@ -736,9 +735,9 @@ class WireSession implements Http2Session {
   #retire(lastId: number): void {
     this.closed = true;
     this.#emit("goaway");
-    // A server must not run a stream above the last ID (RFC 9113, section 6.8).
-    // But after `session.goaway()`, Node's server runs those that arrive before
-    // the frame goes out, so there is no retry after an error.
+    // A server must not run a stream above the last ID (RFC 9113, section 6.8),
+    // but Node's server runs one that arrives before its GOAWAY goes out. The
+    // SDK takes that risk only after a GOAWAY with no error.
     const code = this.#goAwayCode === NO_ERROR ? REFUSED_STREAM : CANCEL;
     for (const stream of this.#streams.values()) if (stream.id > lastId) this.#drop(stream, code);
     for (const stream of this.#unsent) this.#drop(stream, REFUSED_STREAM);
@@ -746,12 +745,12 @@ class WireSession implements Http2Session {
   }
 
   #drop(stream: WireStream, code: number): void {
-    stream.stopTimer();
     this.#unsent.delete(stream);
     this.#blocked.delete(stream);
     this.#streams.delete(stream.id);
     stream.rstCode = code;
     stream.emit("error", this.#closedError());
+    stream.emit("close");
   }
 
   #closedError(): Error {
@@ -806,7 +805,6 @@ class WireSession implements Http2Session {
           this.#fail(PROTOCOL_ERROR, "The server sent data that does not fit an answer.");
           return;
         }
-        stream.progress();
         stream.unacknowledged += payload.length;
         if (data.length > 0) stream.emit("data", data);
         if (flags & END_STREAM) {
@@ -844,7 +842,6 @@ class WireSession implements Http2Session {
         if (!stream) return;
         stream.rstCode = payload.readUInt32BE(0);
         this.#blocked.delete(stream);
-        this.#forget(stream);
         stream.emit(
           "error",
           streamError(
@@ -852,6 +849,7 @@ class WireSession implements Http2Session {
             "ERR_HTTP2_STREAM_ERROR",
           ),
         );
+        this.#forget(stream);
         return;
       }
       case SETTINGS:
@@ -929,7 +927,6 @@ class WireSession implements Http2Session {
       }
       if (status < 200) return;
       stream.status = status;
-      stream.progress();
       stream.emit("response", { ":status": status, "content-length": length } as AnswerHeaders);
     }
     if (endStream) this.#ended(stream);
@@ -937,7 +934,6 @@ class WireSession implements Http2Session {
   }
 
   #refuseAnswer(stream: WireStream): void {
-    this.cancel(stream, PROTOCOL_ERROR);
     stream.emit(
       "error",
       streamError(
@@ -945,14 +941,15 @@ class WireSession implements Http2Session {
         "ERR_HTTP2_STREAM_ERROR",
       ),
     );
+    this.cancel(stream, PROTOCOL_ERROR);
   }
 
   #ended(stream: WireStream): void {
     stream.answered = true;
+    stream.emit("end");
     // A server can answer before it has the whole body, and still read the rest
     // (RFC 9113, section 8.1).
-    if (!this.#blocked.has(stream)) this.#forget(stream);
-    stream.emit("end");
+    if (stream.writableFinished) this.#forget(stream);
   }
 }
 

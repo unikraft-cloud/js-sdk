@@ -18,6 +18,7 @@ exports.IDLE_TIMEOUT_MS = 60_000;
 exports.EARLY_CONNECT_TIMEOUT_MS = 1_000;
 const MAX_RETRIES = 2;
 const SWEEPS_PER_TIMEOUT = 10;
+const UPLOAD_PART_BYTES = 64 * 1024;
 const MAX_SESSION_MEMORY_MB = 2 ** 20;
 function splitUrl(url) {
     const slash = url.indexOf("/", url.indexOf("//") + 2);
@@ -93,9 +94,12 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
         for (const w of waiting)
             if (sweeps - w.seen >= stallSweeps)
                 w.expire();
-        for (const entry of sessions.values()) {
-            if (entry.inFlight === 0 && sweeps - entry.idleSince >= idleSweeps)
-                entry.session.close();
+        for (const [origin, entry] of sessions) {
+            if (entry.inFlight > 0 || sweeps - entry.idleSince < idleSweeps)
+                continue;
+            sessions.delete(origin);
+            entry.session.close();
+            endIfDone(entry);
         }
         if (sessions.size === 0 && waiting.size === 0) {
             clearInterval(sweeper);
@@ -140,7 +144,11 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
             http1: false,
             pinging: false,
             dead: false,
+            failed: false,
+            unfinishedUploads: 0,
+            answeredLargeUpload: false,
         };
+        entry.socket?.once("close", () => clearTimeout(entry.limit));
         const drop = () => {
             if (sessions.get(origin) === entry)
                 sessions.delete(origin);
@@ -189,7 +197,12 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
             clearTimeout(timer);
             drop();
         });
-        session.on("goaway", drop);
+        session.on("goaway", (code) => {
+            if (code)
+                entry.failed = true;
+            drop();
+            setImmediate(endIfDone, entry);
+        });
         startSweeper();
         session.unref();
         sessions.set(origin, entry);
@@ -203,15 +216,14 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
     }
     function ping(entry, origin) {
         const { session } = entry;
-        if (entry.pinging || session.connecting || session.closed || session.destroyed)
+        if (entry.pinging || session.connecting || session.destroyed)
             return;
         entry.pinging = true;
         const timer = setTimeout(() => {
             entry.dead = true;
             if (sessions.get(origin) === entry)
                 sessions.delete(origin);
-            if (entry.inFlight === 0)
-                discard(entry);
+            endIfDone(entry);
         }, connectTimeoutMs);
         timer.unref();
         session.ping((error) => {
@@ -224,6 +236,18 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
     function discard({ session, socket }) {
         session.destroy();
         socket?.destroy();
+    }
+    function endIfDone(entry) {
+        const { session, socket, dead, failed, answeredLargeUpload } = entry;
+        if (entry.inFlight > 0 || entry.unfinishedUploads > 0 || socket?.destroyed)
+            return;
+        if (!dead && !session.closed && !session.destroyed)
+            return;
+        setImmediate(() => session.close());
+        const limit = (dead || failed) && !answeredLargeUpload ? connectTimeoutMs : stallTimeoutMs;
+        clearTimeout(entry.limit);
+        entry.limit = setTimeout(discard, limit, entry);
+        entry.limit.unref();
     }
     function retry(entry, { refused, closed }) {
         if (entry.session.closed || entry.session.destroyed) {
@@ -249,40 +273,64 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
             let status = 0;
             let declared;
             let settled = false;
+            let sendsRest = false;
             let onAbort;
             const wait = {
                 seen: sweeps,
                 expire: () => {
                     fail(timeoutError(\`\${origin} sent no data for \${stallTimeoutMs} ms.\`));
-                    stream.close(NGHTTP2_CANCEL);
+                    endRest();
                     ping(entry, origin);
+                    stream.close(NGHTTP2_CANCEL);
                 },
             };
-            if (init.body === undefined)
-                waiting.add(wait);
-            else
-                stream.setTimeout(stallTimeoutMs, wait.expire);
+            waiting.add(wait);
             startSweeper();
+            const progress = () => {
+                wait.seen = sweeps;
+            };
+            const upload = (body) => {
+                progress();
+                if (!stream.write || body.length <= UPLOAD_PART_BYTES) {
+                    stream.end(body, progress);
+                    return;
+                }
+                const bytes = typeof body === "string" ? Buffer.from(body) : body;
+                stream.write(bytes.subarray(0, UPLOAD_PART_BYTES), (error) => {
+                    if (!error && stream.writable)
+                        upload(bytes.subarray(UPLOAD_PART_BYTES));
+                });
+            };
             const settle = (answered = false) => {
                 if (settled)
                     return false;
                 settled = true;
+                sendsRest = answered && !stream.writableFinished;
+                if (answered && init.body && init.body.length > UPLOAD_PART_BYTES)
+                    entry.answeredLargeUpload = true;
+                if (sendsRest)
+                    entry.unfinishedUploads++;
+                else
+                    waiting.delete(wait);
                 if (--entry.inFlight === 0) {
                     entry.idleSince = sweeps;
-                    const { closed, destroyed } = entry.session;
-                    const stuck = entry.dead || (!answered && (closed || destroyed));
-                    if (stuck)
-                        setImmediate(discard, entry);
-                    else
-                        entry.session.unref();
+                    entry.session.unref();
                 }
-                waiting.delete(wait);
+                endIfDone(entry);
                 if (onAbort)
                     signal?.removeEventListener("abort", onAbort);
                 return true;
             };
+            const endRest = () => {
+                if (!sendsRest)
+                    return;
+                sendsRest = false;
+                entry.unfinishedUploads--;
+                waiting.delete(wait);
+                endIfDone(entry);
+            };
             const fail = (error) => {
-                const refused = stream.rstCode === NGHTTP2_REFUSED_STREAM;
+                const refused = status === 0 && !entry.failed && stream.rstCode === NGHTTP2_REFUSED_STREAM;
                 if (!settle())
                     return;
                 if (signal?.aborted)
@@ -299,8 +347,8 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
             if (signal) {
                 onAbort = () => {
                     fail(signal.reason);
-                    stream.close(NGHTTP2_CANCEL);
                     ping(entry, origin);
+                    stream.close(NGHTTP2_CANCEL);
                 };
                 signal.addEventListener("abort", onAbort, { once: true });
             }
@@ -309,18 +357,23 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
                 if (h["content-length"] !== undefined && init.method !== "HEAD" && status !== 304) {
                     declared = Number(h["content-length"]);
                 }
-                wait.seen = sweeps;
+                progress();
             });
             stream.on("data", (chunk) => {
                 chunks.push(chunk);
                 length += chunk.length;
-                wait.seen = sweeps;
+                progress();
             });
+            const closedEarly = () => {
+                fail(new Error(\`\${origin} closed the stream before its end (code \${stream.rstCode}).\`));
+                if (!stream.writableFinished)
+                    stream.close(NGHTTP2_CANCEL);
+            };
             stream.on("end", () => {
                 if (status === 0 ||
                     stream.rstCode !== NGHTTP2_NO_ERROR ||
                     (declared !== undefined && length !== declared)) {
-                    fail(new Error(\`\${origin} closed the stream before its end (code \${stream.rstCode}).\`));
+                    closedEarly();
                     return;
                 }
                 if (!settle(true))
@@ -328,8 +381,13 @@ function createSessionSender({ http2, tls, net }, { cache, connectTimeoutMs = ex
                 resolve(toResponse(status, chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length)));
             });
             stream.on("error", fail);
+            stream.on("close", () => {
+                endRest();
+                if (!settled)
+                    closedEarly();
+            });
             if (init.body !== undefined)
-                stream.end(init.body);
+                upload(init.body);
         });
     }
     const takes = (url) => url.startsWith("https://") && !http1Origins.has(splitUrl(url).origin);
@@ -672,6 +730,8 @@ class WireStream {
     id = 0;
     rstCode = NO_ERROR;
     body;
+    onSent;
+    writableFinished;
     sent = 0;
     window = 0;
     status = 0;
@@ -679,13 +739,13 @@ class WireStream {
     unacknowledged = 0;
     headers;
     endStream;
-    #timer;
     #session;
     #listeners = {};
     constructor(session, headers, endStream) {
         this.#session = session;
         this.headers = headers;
         this.endStream = endStream;
+        this.writableFinished = endStream;
     }
     on(event, listener) {
         this.#listeners[event] = listener;
@@ -694,19 +754,9 @@ class WireStream {
     emit(event, argument) {
         this.#listeners[event]?.(argument);
     }
-    setTimeout(ms, listener) {
-        this.#timer = setTimeout(listener, ms);
-        this.#timer.unref();
-    }
-    progress() {
-        this.#timer?.refresh();
-    }
-    stopTimer() {
-        clearTimeout(this.#timer);
-        this.#timer = undefined;
-    }
-    end(body) {
+    end(body, onSent) {
         this.body = body;
+        this.onSent = onSent;
     }
     close(code = NO_ERROR) {
         this.#session.cancel(this, code);
@@ -723,6 +773,7 @@ class WireSession {
     #streams = new Map();
     #unsent = new Set();
     #blocked = new Set();
+    #lastParts = [];
     #pings = [];
     #out = new FrameWriter();
     #flushing = false;
@@ -810,10 +861,8 @@ class WireSession {
         this.#schedule();
     }
     cancel(stream, code) {
-        if (this.#unsent.delete(stream)) {
-            stream.stopTimer();
+        if (this.#unsent.delete(stream))
             return;
-        }
         if (!this.#streams.has(stream.id))
             return;
         stream.rstCode = code;
@@ -825,9 +874,6 @@ class WireSession {
         if (this.closed)
             return;
         this.closed = true;
-        for (const stream of this.#streams.values())
-            if (stream.answered)
-                this.cancel(stream, CANCEL);
         this.#endIfDone();
     }
     destroy(error) {
@@ -842,9 +888,9 @@ class WireSession {
         this.#socket.destroy();
         const reason = error ?? this.#closedError();
         for (const stream of streams) {
-            stream.stopTimer();
             stream.rstCode = CANCEL;
             stream.emit("error", reason);
+            stream.emit("close");
         }
         if (error)
             this.#emit("error", error);
@@ -908,9 +954,21 @@ class WireSession {
             this.#unsent.delete(stream);
             this.#open(stream);
         }
-        if (this.#out.length > 0)
-            this.#socket.write(this.#out.take());
+        if (this.#out.length > 0) {
+            const ended = this.#lastParts;
+            if (ended.length > 0)
+                this.#lastParts = [];
+            this.#socket.write(this.#out.take(), () => {
+                for (const stream of ended)
+                    this.#uploaded(stream);
+            });
+        }
         this.#endIfDone();
+    }
+    #uploaded(stream) {
+        stream.writableFinished = true;
+        if (stream.answered && this.#streams.has(stream.id))
+            this.#forget(stream);
     }
     #open(stream) {
         stream.id = this.#nextId;
@@ -965,10 +1023,9 @@ class WireSession {
             stream.sent += size;
             stream.window -= size;
             this.#sendWindow -= size;
-            stream.progress();
+            stream.onSent?.();
             if (last) {
-                if (stream.answered)
-                    this.#forget(stream);
+                this.#lastParts.push(stream);
                 return;
             }
         }
@@ -977,8 +1034,8 @@ class WireSession {
         return (this.#sendWindow <= 0 || this.#socket.writableLength + this.#out.length >= MAX_UNSENT_BYTES);
     }
     #forget(stream) {
-        stream.stopTimer();
         this.#streams.delete(stream.id);
+        stream.emit("close");
         if (this.#unsent.size > 0)
             this.#schedule();
         this.#endIfDone();
@@ -987,7 +1044,7 @@ class WireSession {
         if (this.closed && !this.destroyed && this.#streams.size === 0 && this.#unsent.size === 0) {
             this.#goAway(NO_ERROR);
             this.destroyed = true;
-            this.#socket.destroySoon();
+            this.#socket.end();
             this.#emitClose();
         }
     }
@@ -1016,12 +1073,12 @@ class WireSession {
         this.#endIfDone();
     }
     #drop(stream, code) {
-        stream.stopTimer();
         this.#unsent.delete(stream);
         this.#blocked.delete(stream);
         this.#streams.delete(stream.id);
         stream.rstCode = code;
         stream.emit("error", this.#closedError());
+        stream.emit("close");
     }
     #closedError() {
         const code = this.#goAwayCode === NO_ERROR ? "" : \` (code \${this.#goAwayCode})\`;
@@ -1072,7 +1129,6 @@ class WireSession {
                     this.#fail(PROTOCOL_ERROR, "The server sent data that does not fit an answer.");
                     return;
                 }
-                stream.progress();
                 stream.unacknowledged += payload.length;
                 if (data.length > 0)
                     stream.emit("data", data);
@@ -1116,8 +1172,8 @@ class WireSession {
                     return;
                 stream.rstCode = payload.readUInt32BE(0);
                 this.#blocked.delete(stream);
-                this.#forget(stream);
                 stream.emit("error", streamError(\`The server closed the stream before its end (code \${stream.rstCode}).\`, "ERR_HTTP2_STREAM_ERROR"));
+                this.#forget(stream);
                 return;
             }
             case SETTINGS:
@@ -1199,7 +1255,6 @@ class WireSession {
             if (status < 200)
                 return;
             stream.status = status;
-            stream.progress();
             stream.emit("response", { ":status": status, "content-length": length });
         }
         if (endStream)
@@ -1208,14 +1263,14 @@ class WireSession {
             this.#refuseAnswer(stream);
     }
     #refuseAnswer(stream) {
-        this.cancel(stream, PROTOCOL_ERROR);
         stream.emit("error", streamError("The server sent an answer that HTTP/2 does not allow.", "ERR_HTTP2_STREAM_ERROR"));
+        this.cancel(stream, PROTOCOL_ERROR);
     }
     #ended(stream) {
         stream.answered = true;
-        if (!this.#blocked.has(stream))
-            this.#forget(stream);
         stream.emit("end");
+        if (stream.writableFinished)
+            this.#forget(stream);
     }
 }
 function unpad(payload) {
