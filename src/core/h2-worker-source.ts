@@ -18,6 +18,7 @@ exports.IDLE_TIMEOUT_MS = 60_000;
 exports.EARLY_CONNECT_TIMEOUT_MS = 1_000;
 const MAX_RETRIES = 2;
 const SWEEPS_PER_TIMEOUT = 10;
+const UPLOAD_PART_BYTES = 64 * 1024;
 const MAX_SESSION_MEMORY_MB = 2 ** 20;
 function splitUrl(url) {
     const slash = url.indexOf("/", url.indexOf("//") + 2);
@@ -73,9 +74,12 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
         for (const w of waiting)
             if (sweeps - w.seen >= stallSweeps)
                 w.expire();
-        for (const entry of sessions.values()) {
-            if (entry.inFlight === 0 && sweeps - entry.idleSince >= idleSweeps)
-                entry.session.close();
+        for (const [origin, entry] of sessions) {
+            if (entry.inFlight > 0 || sweeps - entry.idleSince < idleSweeps)
+                continue;
+            sessions.delete(origin);
+            entry.session.close();
+            endIfDone(entry);
         }
         if (sessions.size === 0 && waiting.size === 0) {
             clearInterval(sweeper);
@@ -120,7 +124,11 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
             http1: false,
             pinging: false,
             dead: false,
+            failed: false,
+            unfinishedUploads: 0,
+            answeredLargeUpload: false,
         };
+        entry.socket?.once("close", () => clearTimeout(entry.limit));
         const drop = () => {
             if (sessions.get(origin) === entry)
                 sessions.delete(origin);
@@ -169,7 +177,12 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
             clearTimeout(timer);
             drop();
         });
-        session.on("goaway", drop);
+        session.on("goaway", (code) => {
+            if (code !== NGHTTP2_NO_ERROR)
+                entry.failed = true;
+            drop();
+            setImmediate(endIfDone, entry);
+        });
         startSweeper();
         session.unref();
         sessions.set(origin, entry);
@@ -183,15 +196,14 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
     }
     function ping(entry, origin) {
         const { session } = entry;
-        if (entry.pinging || session.connecting || session.closed || session.destroyed)
+        if (entry.pinging || session.connecting || session.destroyed)
             return;
         entry.pinging = true;
         const timer = setTimeout(() => {
             entry.dead = true;
             if (sessions.get(origin) === entry)
                 sessions.delete(origin);
-            if (entry.inFlight === 0)
-                discard(entry);
+            endIfDone(entry);
         }, connectTimeoutMs);
         timer.unref();
         session.ping((error) => {
@@ -204,6 +216,18 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
     function discard({ session, socket }) {
         session.destroy();
         socket?.destroy();
+    }
+    function endIfDone(entry) {
+        const { session, socket, dead, failed, answeredLargeUpload } = entry;
+        if (entry.inFlight > 0 || entry.unfinishedUploads > 0 || socket?.destroyed)
+            return;
+        if (!dead && !session.closed && !session.destroyed)
+            return;
+        setImmediate(() => session.close());
+        const limit = (dead || failed) && !answeredLargeUpload ? connectTimeoutMs : stallTimeoutMs;
+        clearTimeout(entry.limit);
+        entry.limit = setTimeout(discard, limit, entry);
+        entry.limit.unref();
     }
     function retry(entry, { refused, closed }) {
         if (entry.session.closed || entry.session.destroyed) {
@@ -229,40 +253,64 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
             let status = 0;
             let declared;
             let settled = false;
+            let sendsRest = false;
             let onAbort;
             const wait = {
                 seen: sweeps,
                 expire: () => {
                     fail(timeoutError(\`\${origin} sent no data for \${stallTimeoutMs} ms.\`));
-                    stream.close(NGHTTP2_CANCEL);
+                    endRest();
                     ping(entry, origin);
+                    stream.close(NGHTTP2_CANCEL);
                 },
             };
-            if (init.body === undefined)
-                waiting.add(wait);
-            else
-                stream.setTimeout(stallTimeoutMs, wait.expire);
+            waiting.add(wait);
             startSweeper();
+            const progress = () => {
+                wait.seen = sweeps;
+            };
+            const upload = (body) => {
+                progress();
+                if (body.length <= UPLOAD_PART_BYTES) {
+                    stream.end(body, progress);
+                    return;
+                }
+                const bytes = typeof body === "string" ? Buffer.from(body) : body;
+                stream.write(bytes.subarray(0, UPLOAD_PART_BYTES), (error) => {
+                    if (!error && stream.writable)
+                        upload(bytes.subarray(UPLOAD_PART_BYTES));
+                });
+            };
             const settle = (answered = false) => {
                 if (settled)
                     return false;
                 settled = true;
+                sendsRest = answered && !stream.writableFinished;
+                if (answered && init.body && init.body.length > UPLOAD_PART_BYTES)
+                    entry.answeredLargeUpload = true;
+                if (sendsRest)
+                    entry.unfinishedUploads++;
+                else
+                    waiting.delete(wait);
                 if (--entry.inFlight === 0) {
                     entry.idleSince = sweeps;
-                    const { closed, destroyed } = entry.session;
-                    const stuck = entry.dead || (!answered && (closed || destroyed));
-                    if (stuck)
-                        setImmediate(discard, entry);
-                    else
-                        entry.session.unref();
+                    entry.session.unref();
                 }
-                waiting.delete(wait);
+                endIfDone(entry);
                 if (onAbort)
                     signal?.removeEventListener("abort", onAbort);
                 return true;
             };
+            const endRest = () => {
+                if (!sendsRest)
+                    return;
+                sendsRest = false;
+                entry.unfinishedUploads--;
+                waiting.delete(wait);
+                endIfDone(entry);
+            };
             const fail = (error) => {
-                const refused = stream.rstCode === NGHTTP2_REFUSED_STREAM;
+                const refused = status === 0 && !entry.failed && stream.rstCode === NGHTTP2_REFUSED_STREAM;
                 if (!settle())
                     return;
                 if (signal?.aborted)
@@ -279,8 +327,8 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
             if (signal) {
                 onAbort = () => {
                     fail(signal.reason);
-                    stream.close(NGHTTP2_CANCEL);
                     ping(entry, origin);
+                    stream.close(NGHTTP2_CANCEL);
                 };
                 signal.addEventListener("abort", onAbort, { once: true });
             }
@@ -289,18 +337,23 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
                 if (h["content-length"] !== undefined && init.method !== "HEAD" && status !== 304) {
                     declared = Number(h["content-length"]);
                 }
-                wait.seen = sweeps;
+                progress();
             });
             stream.on("data", (chunk) => {
                 chunks.push(chunk);
                 length += chunk.length;
-                wait.seen = sweeps;
+                progress();
             });
+            const closedEarly = () => {
+                fail(new Error(\`\${origin} closed the stream before its end (code \${stream.rstCode}).\`));
+                if (!stream.writableFinished)
+                    stream.close(NGHTTP2_CANCEL);
+            };
             stream.on("end", () => {
                 if (status === 0 ||
                     stream.rstCode !== NGHTTP2_NO_ERROR ||
                     (declared !== undefined && length !== declared)) {
-                    fail(new Error(\`\${origin} closed the stream before its end (code \${stream.rstCode}).\`));
+                    closedEarly();
                     return;
                 }
                 if (!settle(true))
@@ -308,8 +361,13 @@ function createDirectSender({ http2, tls, net }, { cache, connectTimeoutMs = exp
                 resolve(toResponse(status, chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length)));
             });
             stream.on("error", fail);
+            stream.on("close", () => {
+                endRest();
+                if (!settled)
+                    closedEarly();
+            });
             if (init.body !== undefined)
-                stream.end(init.body);
+                upload(init.body);
         });
     }
     const takes = (url) => url.startsWith("https://") && !http1Origins.has(splitUrl(url).origin);
