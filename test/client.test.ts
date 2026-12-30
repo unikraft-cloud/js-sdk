@@ -985,6 +985,27 @@ describe("updating a resource", () => {
     ]);
   });
 
+  it("throws when the platform refuses only a later change", async () => {
+    const { fetch } = fakeFetch([
+      {
+        body: {
+          status: "partial_success",
+          data: {
+            instances: [
+              { status: "success", uuid: "u1" },
+              { status: "error", uuid: "u1", message: "Invalid vcpus", error: 3 },
+            ],
+          },
+        },
+      },
+    ]);
+    const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch });
+
+    await expect(
+      ukc.instances.get({ name: "web" }).update({ memory_mb: 512, vcpus: 200 }),
+    ).rejects.toMatchObject({ kind: "http", message: "Invalid vcpus" });
+  });
+
   it("reads `null` as removing the whole property, and skips `undefined`", async () => {
     const { fetch, calls } = fakeFetch([patched()]);
     const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch });

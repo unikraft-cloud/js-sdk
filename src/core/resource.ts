@@ -19,6 +19,7 @@ import {
   withMetro,
 } from "./metro.js";
 import {
+  assertNoFailure,
   describeRef,
   type Envelope,
   type Ref,
@@ -57,6 +58,9 @@ export async function firstTagged<K extends string, R extends ListEnvelope<K>>(
 ): Promise<WithMetro<EntryOf<R, K>>> {
   const res = (await work) as Envelope<Record<K, unknown[]>>;
   const entry = unwrapFirst(res, key, what);
+  // The platform answers an update with one entry for each change, so a later
+  // entry can fail when the first one succeeds.
+  assertNoFailure(unwrapList(res, key), what, res);
   return withMetro(entry as object, metro) as WithMetro<EntryOf<R, K>>;
 }
 

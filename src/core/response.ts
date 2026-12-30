@@ -118,25 +118,31 @@ export function unwrapFirst<T, K extends keyof T>(
   if (first === undefined) {
     throw new UnikraftCloudError(`${what} not found`, { kind: "http", status: 404, body: res });
   }
-  // The caller asked for one resource, so a failed entry is the answer even
-  // when the envelope says "success". A create that waits for `running` and
-  // sees the instance stop marks only its entry, with no message.
-  if (isFailure(first)) {
-    const { uuid, state } = first as ResultEntry & { uuid?: string; state?: string };
-    const code = first.error;
-    throw new UnikraftCloudError(
-      first.message ??
-        `The platform reported an error for ${what}${uuid === undefined ? "" : ` ${uuid}`}${
-          state === undefined ? "" : `, which is "${state}"`
-        }`,
-      {
-        kind: "http",
-        status: code === undefined ? undefined : ENTRY_ERROR_STATUS.get(code),
-        body: res,
-      },
-    );
-  }
+  assertNoFailure([first], what, res);
   return first as never;
+}
+
+/**
+ * If an instance stops while a create waits for `running`, the platform
+ * answers the create with "success". Only the entry says "error", with no
+ * message and no code.
+ */
+export function assertNoFailure(entries: unknown[], what: string, res: Envelope<unknown>): void {
+  const failed = entries.find(isFailure);
+  if (failed === undefined) return;
+  const { uuid, state } = failed as ResultEntry & { uuid?: string; state?: string };
+  const subject = uuid === undefined || what.includes(uuid) ? what : `${what} ${uuid}`;
+  throw new UnikraftCloudError(
+    failed.message ??
+      `The platform reported an error for ${subject}${
+        state === undefined ? "" : `, which is "${state}"`
+      }`,
+    {
+      kind: "http",
+      status: failed.error === undefined ? undefined : ENTRY_ERROR_STATUS.get(failed.error),
+      body: res,
+    },
+  );
 }
 
 /**
