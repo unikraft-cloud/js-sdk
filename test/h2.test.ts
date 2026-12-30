@@ -171,6 +171,8 @@ async function listenSilent() {
   };
 }
 
+const onLinux = <T>(row: T): T[] => (process.platform === "linux" ? [row] : []);
+
 /**
  * A TCP listener that takes no new connection: a child process listens with
  * a backlog of 1 and stops itself, and two connections fill its queue. The
@@ -382,7 +384,7 @@ describe("http2Direct", () => {
 
   it.each([
     { stage: "the TLS handshake", server: listenSilent, lookup: "answers" },
-    { stage: "the TCP connect", server: listenStopped, lookup: "answers" },
+    ...onLinux({ stage: "the TCP connect", server: listenStopped, lookup: "answers" }),
     { stage: "the address lookup", server: listenSilent, lookup: "never answers" },
   ])(
     "fails a connection that stalls in $stage, and resolves the host again",
@@ -575,12 +577,12 @@ describe("the early session", () => {
         worker,
       },
       { client: "connects to a port that refuses", server: listenClosed, request: false, worker },
-      {
+      ...onLinux({
         client: "connects to an address that never answers",
         server: listenStopped,
         request: false,
         worker,
-      },
+      }),
     ]),
   )(
     "lets the process exit by itself when the client $client (worker: $worker)",
