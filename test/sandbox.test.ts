@@ -127,9 +127,10 @@ function fakePlugin({
   });
 }
 
-/** The bytes of a stream whose byte `i` is a letter, so that a read from any offset decodes alone. */
-const letters = (from: number, to: number) =>
-  Uint8Array.from({ length: to - from }, (_, i) => 97 + ((from + i) % 26));
+const PATTERN = new TextEncoder().encode("aé€😀z");
+
+const text = (from: number, to: number) =>
+  Uint8Array.from({ length: to - from }, (_, i) => PATTERN[(from + i) % PATTERN.length] as number);
 
 /**
  * A sandbox plugin from 1.4.0 on that runs one command, `c1`. The command
@@ -181,7 +182,7 @@ function releasingPlugin({
     capped: !exited && written - released >= ceiling,
   });
   const logs = () => {
-    const held = Buffer.from(letters(released, Math.min(written, released + page)));
+    const held = Buffer.from(text(released, Math.min(written, released + page)));
     const full = { text: held.toString("base64"), available: written, first: released };
     const empty = { text: "", available: 0, first: 0 };
     const [out, err] = stream === "stdout" ? [full, empty] : [empty, full];
@@ -217,7 +218,7 @@ function releasingPlugin({
       const from = Number(/bytes=(\d+)-/.exec(new Headers(init.headers).get("range") ?? "")?.[1]);
       if (from < released || from >= written) return error(416, "Range not satisfiable");
       const to = exited ? written : Math.min(written, from + page);
-      return new Response(letters(from, to), { status: 206 });
+      return new Response(text(from, to), { status: 206 });
     }
     if (url.endsWith("/logs")) return json(logs());
     if (url.endsWith("/commands/c1") && init.method === "DELETE") {
@@ -682,13 +683,62 @@ test.each([
 
     const stream = plugin.stream ?? "stdout";
     expect(res.exitcode).toBe(0);
-    expect(res[stream]).toBe(new TextDecoder().decode(letters(0, plugin.bytes)));
+    expect(res[stream]).toBe(new TextDecoder().decode(text(0, plugin.bytes)));
     // The plugin ignores `forget` on an answer that leaves output out, so a
     // record that `exec` does not delete stays in the sandbox.
     expect(gone()).toBe(true);
     for (const call of calls) expect(held(call.body) ?? 0).toBeLessThanOrEqual(MAX_WAIT_SLICE_S);
   },
 );
+
+test("6e. a request that fails while `exec` waits leaves the output in the record", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { fetchImpl } = releasingPlugin({ bytes: 1000, bytesPerS: 1 });
+  let waits = 0;
+  const failing = (url: unknown, init: unknown) =>
+    String(url).endsWith("/wait_timeout") && ++waits === 3
+      ? Promise.resolve(error(502, "Bad gateway"))
+      : fetchImpl(url, init);
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: failing as never });
+  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+
+  await expect(sb.exec("x")).rejects.toMatchObject({ kind: "http", status: 502 });
+
+  const { stdout, stdout_first, stdout_available } = await sb.command("c1").logs();
+  expect(stdout_first).toBe(0);
+  expect(stdout).toBe(new TextDecoder().decode(text(0, stdout_available)));
+});
+
+test("6f. `exec` releases much output before the command is at its limit", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { calls, fetchImpl } = releasingPlugin({ bytes: 1024 * 1024, bytesPerS: 8 * 1024 });
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: fetchImpl });
+  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+
+  await expect(sb.exec("x")).resolves.toMatchObject({ exitcode: 0 });
+  expect(calls.some((c) => c.url.endsWith("/logs/release"))).toBe(true);
+});
+
+test("6g. `exec` pauses between reads while other commands fill the limit of the sandbox", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { calls, fetchImpl } = releasingPlugin({ bytes: 1, bytesPerS: 1, ceiling: 0 });
+  const bounded = (url: unknown, init: unknown) =>
+    calls.length < 100 ? fetchImpl(url, init) : Promise.reject(new Error("too many requests"));
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: bounded as never });
+  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+
+  await expect(sb.exec("x", { timeoutSeconds: 200 })).resolves.toMatchObject({ exitcode: null });
+  expect(calls.some((c) => c.url.endsWith("/logs/release"))).toBe(false);
+});
 
 // The 1.4.0 models type both fields as present, so only a runtime test sees
 // that an older plugin leaves them out.
@@ -708,42 +758,34 @@ test("15. `logs` on a plugin before 1.4.0 says that its output starts at byte 0"
 
 test.each([
   {
-    what: "a command at its output limit",
+    what: "a command that a release freed",
     previous: 55,
-    capped: true,
+    freed: true,
     bytes: READ_EVERY_BYTES,
     s: 55,
     wait: 0,
   },
   {
-    what: "a command at the limit of the whole sandbox",
-    previous: 4,
-    capped: true,
-    bytes: 0,
-    s: 4,
-    wait: 8,
-  },
-  {
     what: "a quiet command after a read at once",
     previous: 0,
-    capped: false,
+    freed: false,
     bytes: 0,
     s: 0,
     wait: 1,
   },
-  { what: "a quiet command", previous: 32, capped: false, bytes: 0, s: 32, wait: MAX_WAIT_SLICE_S },
+  { what: "a quiet command", previous: 32, freed: false, bytes: 0, s: 32, wait: MAX_WAIT_SLICE_S },
   {
     what: "a command that writes fast",
     previous: 55,
-    capped: false,
+    freed: false,
     bytes: 2 * READ_EVERY_BYTES,
     s: 10,
     wait: 5,
   },
 ])(
   "16. `exec` waits $wait s before the next read of $what",
-  ({ previous, capped, bytes, s, wait }) => {
-    expect(nextWait(previous, capped, bytes, s)).toBe(wait);
+  ({ previous, freed, bytes, s, wait }) => {
+    expect(nextWait(previous, freed, bytes, s)).toBe(wait);
   },
 );
 

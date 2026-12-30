@@ -24,6 +24,8 @@ const STREAMS: readonly Stream[] = ["stdout", "stderr"];
  */
 export const READ_EVERY_BYTES = 8 * 1024 * 1024;
 
+export const RELEASE_FROM_BYTES = 64 * 1024;
+
 const RELEASE_MARGIN_S = 5;
 
 /**
@@ -40,14 +42,10 @@ export function longestWait(secondsLeft: number): number {
  * How long `exec` waits for a command to exit before it reads the output
  * again, in seconds.
  *
- * A command at its output limit writes nothing until a release. When the last
- * read got new bytes, `exec` releases them before the next wait, so the
- * command gets the next read at once. The plugin also puts a command at its
- * limit when all commands in the sandbox together fill the output budget of
- * the sandbox, also if this command holds no output. When the last read got no
- * new bytes, `exec` has nothing to release, and only another client can free
- * the budget. The command then waits as a quiet command does, so that `exec`
- * does not send requests without a pause.
+ * The plugin also puts a command at its output limit when all commands in the
+ * sandbox together fill the output budget of the sandbox. If this command holds
+ * no output, `exec` has nothing to release and `freed` is false. A wait of 0
+ * would then send requests without a pause.
  *
  * A quiet command needs few reads, so the wait doubles after each read, up to
  * {@link MAX_WAIT_SLICE_S}. The rate that the command wrote at since the last
@@ -55,10 +53,16 @@ export function longestWait(secondsLeft: number): number {
  * {@link READ_EVERY_BYTES} in it and does not reach its limit while `exec`
  * waits.
  */
-export function nextWait(previous: number, capped: boolean, bytes: number, seconds: number) {
-  if (capped && bytes > 0) return 0;
+export function nextWait(previous: number, freed: boolean, bytes: number, seconds: number): number {
+  if (freed) return 0;
   const doubled = Math.min(MAX_WAIT_SLICE_S, Math.max(1, previous * 2));
   return bytes === 0 ? doubled : Math.min(doubled, (READ_EVERY_BYTES * seconds) / bytes);
+}
+
+export interface LastRead {
+  capped: boolean;
+  bytes: number;
+  seconds: number;
 }
 
 interface Collected {
@@ -116,12 +120,13 @@ export class CollectedOutput {
     return { bytes, cut };
   }
 
-  /**
-   * Release what was collected and not released yet, so that a command at its
-   * output limit continues. One request, and none when nothing is new.
-   */
+  releaseDue(capped: boolean): boolean {
+    let unreleased = 0;
+    for (const stream of STREAMS) unreleased += this.#next[stream] - this.#released[stream];
+    return unreleased >= (capped ? 1 : RELEASE_FROM_BYTES);
+  }
+
   async release(call: CallOptions): Promise<void> {
-    if (STREAMS.every((stream) => this.#next[stream] === this.#released[stream])) return;
     const upTo = { ...this.#next };
     await this.#command.releaseLogs({ ...upTo, ...call });
     this.#released = upTo;

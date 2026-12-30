@@ -48,7 +48,7 @@ import {
   withoutClientConfig,
   withSandboxPlugin,
 } from "./options.js";
-import { CollectedOutput, longestWait, nextWait } from "./output.js";
+import { CollectedOutput, type LastRead, longestWait, nextWait } from "./output.js";
 import type {
   ConnectSandboxOptions,
   CreateSandboxOptions,
@@ -332,10 +332,13 @@ export class Sandbox implements AsyncDisposable {
    * A sandbox plugin holds only so much unread output for each command (16 MiB
    * at most), and a command whose unread output fills that share waits until a
    * client releases some. On a plugin from 1.4.0 on, `exec` reads the output
-   * of a longer command after each wait and releases it, so the command
-   * continues. Each such round costs a release, the wait, and a read of the
-   * command's state and output together. On an older plugin such a command
-   * does not exit, and `exec` returns only when `timeoutSeconds` runs out.
+   * of a longer command after each wait. It releases the output when there is
+   * much of it or when the command waits for a release, so the command
+   * continues. A command that fills its share during a wait writes nothing more
+   * until that wait ends. `exec` holds all the output in memory. If it rejects
+   * after the first wait, the output that it released is lost, and the record
+   * has the rest. On an older plugin, a command that fills its share does not
+   * exit, and `exec` returns only when `timeoutSeconds` runs out.
    *
    * A `timeoutSeconds` that runs out is not an error: you get the output so far
    * and `exitcode: null`, and the command is left running and addressable as
@@ -379,28 +382,28 @@ export class Sandbox implements AsyncDisposable {
 
     // The one-request path answered. A command that exited is complete, and a
     // timeout that is also the caller's deadline leaves nothing more to ask.
-    let wait = MAX_WAIT_SLICE_S;
+    let read: LastRead = { capped: false, bytes: 0, seconds: 0 };
     if (started?.logs !== undefined) {
       const { bytes, cut } = await output.collect(started.logs, call);
       if (started.exitcode !== null) {
+        const result = output.result(started.exitcode);
         // The plugin ignores `forget` when its answer leaves output out, so
         // that the rest stays readable. `collect` has read the rest, so the
         // record goes here.
         if (cut && !keep) await command.delete(call);
-        return output.result(started.exitcode);
+        return result;
       }
       if (deadline !== undefined && secondsUntil(deadline) <= 0) {
         return output.result(null);
       }
-      const seconds = (Date.now() - startedAt) / 1000;
-      wait = nextWait(seconds, started.capped, bytes, seconds);
+      read = { capped: started.capped, bytes, seconds: (Date.now() - startedAt) / 1000 };
     }
 
     // Only a plugin from 1.4.0 on says where a stream starts, and only such a
     // plugin can release output. `keep` asks for all the output in the record,
     // so `exec` does not release it then.
     if (!keep && started?.logs?.stdout_first !== undefined) {
-      await this.#follow(output, command, wait, deadline, call);
+      await this.#follow(output, command, read, deadline, call);
     } else {
       await command.wait({
         ...(deadline === undefined ? {} : { timeoutSeconds: secondsUntil(deadline) }),
@@ -414,25 +417,25 @@ export class Sandbox implements AsyncDisposable {
       this.api.commands.getCommandLogs(command.uuid, call),
     ]);
     await output.collect(unwrap(logs), call);
+    const result = output.result(state.exitcode);
     if (!keep && state.exitcode !== null) await command.delete(call);
-    return output.result(state.exitcode);
+    return result;
   }
 
-  /**
-   * Wait for a command and release its output after each read, so that the
-   * command does not stop at its output limit. Returns when the command exits
-   * or the deadline passes, before the last read, which `exec` makes.
-   */
   async #follow(
     output: CollectedOutput,
     command: Command,
-    wait: number,
+    read: LastRead,
     deadline: number | undefined,
     call: CallOptions,
   ): Promise<void> {
+    let { capped, bytes, seconds } = read;
+    let wait = seconds;
     let readAt = Date.now();
     for (;;) {
-      await output.release(call);
+      const due = output.releaseDue(capped);
+      if (due) await output.release(call);
+      wait = nextWait(wait, capped && due, bytes, seconds);
       if (deadline !== undefined) wait = Math.min(wait, longestWait(secondsUntil(deadline)));
       if (await command.waitSlice(wait, call)) return;
       if (deadline !== undefined && secondsUntil(deadline) <= 0) return;
@@ -440,8 +443,9 @@ export class Sandbox implements AsyncDisposable {
         command.inspect(call),
         this.api.commands.getCommandLogs(command.uuid, call),
       ]);
-      const { bytes } = await output.collect(unwrap(logs), call);
-      wait = nextWait(wait, state.capped, bytes, (Date.now() - readAt) / 1000);
+      ({ bytes } = await output.collect(unwrap(logs), call));
+      capped = state.capped;
+      seconds = (Date.now() - readAt) / 1000;
       readAt = Date.now();
     }
   }
