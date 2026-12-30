@@ -580,6 +580,13 @@ export class Sandbox implements AsyncDisposable {
   }
 }
 
+function createdInstance(err: unknown): Instance | undefined {
+  if (!(err instanceof UnikraftCloudError)) return undefined;
+  const body = err.body as { status?: string; data?: { instances?: Instance[] } } | undefined;
+  const made = body?.status === "error" ? undefined : body?.data?.instances?.[0];
+  return made?.uuid === undefined ? undefined : made;
+}
+
 /**
  * The sandboxes of one metro, as `ukc.metro("fra").sandboxes`. Every method is
  * an alias of the matching {@link Sandbox} entry point with the client and metro
@@ -648,7 +655,7 @@ export class Sandboxes {
       : withSandboxPlugin(instanceSpec.plugins, pluginName, pluginImage, pluginImageKey);
 
     const call = callOptions(opts);
-    const instance = await this.#createInstance(
+    const creating = this.#createInstance(
       {
         ...instanceSpec,
         ...(image === undefined ? {} : { image }),
@@ -662,6 +669,19 @@ export class Sandboxes {
       },
       call,
     );
+    const instance = await creating.catch(async (err: unknown) => {
+      const created = createdInstance(err);
+      if (created === undefined) throw err;
+      if (opts.ready === false) {
+        (err as UnikraftCloudError).message +=
+          `. The instance still exists. Attach to it with \`sandboxes.get({ uuid: "${created.uuid}" })\` to inspect it or delete it.`;
+        throw err;
+      }
+      // A restart policy can still start this instance. If none does, the wait
+      // below fails with the cause, and deletes the instance.
+      const { metro } = await this.session.resolveOne(this.scope, "Creating a sandbox");
+      return { ...created, metro };
+    });
 
     const sandbox = this.#attach(instance, pluginName);
     if (opts.ready !== false) {

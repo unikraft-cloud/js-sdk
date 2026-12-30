@@ -225,27 +225,45 @@ describe("a client pinned to one metro", () => {
     });
   });
 
-  it("throws when a create that waited for running reports a stopped entry", async () => {
-    // A VM that stops during the boot wait: the envelope says "success", and
-    // only the entry says "error", with no message and no code.
-    const { fetch } = fakeFetch([
-      {
-        body: {
-          status: "success",
-          op_time_us: 1132,
-          data: { instances: [{ status: "error", uuid: "u1", name: "n1", state: "stopped" }] },
-        },
-      },
+  it.each([
+    {
+      what: "waits for the plugin of an instance that stopped, because it can start again",
+      entry: { uuid: "u1", name: "n1", state: "stopped" },
+      opts: {},
+      message: undefined,
+      methods: ["POST", "GET"],
+    },
+    {
+      what: "rejects when the instance stopped and `ready` is false",
+      entry: { uuid: "u1", name: "n1", state: "stopped" },
+      opts: { ready: false, bootTimeoutSeconds: 30 } as const,
+      message: /u1, which is "stopped"\. The instance still exists\. .*get\(\{ uuid: "u1" \}\)/,
+      methods: ["POST"],
+    },
+    {
+      what: "rejects when the platform made no instance",
+      entry: { message: "Name taken", error: 9 },
+      opts: {},
+      message: /^Name taken$/,
+      methods: ["POST"],
+    },
+  ])("a sandbox create $what", async ({ entry, opts, message, methods }) => {
+    const { fetch, calls } = fakeFetch([
+      { body: { status: "success", data: { instances: [{ status: "error", ...entry }] } } },
+      { body: { status: "success" } },
     ]);
     const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch });
 
-    const err = await ukc
-      .metro("fra")
-      .sandboxes.create({ template: { uuid: "t1" } }, { ready: false, bootTimeoutSeconds: 30 })
-      .catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(UnikraftCloudError);
-    expect(err).toMatchObject({ kind: "http", status: undefined });
-    expect((err as Error).message).toMatch(/u1, which is "stopped"/);
+    const created = ukc.metro("fra").sandboxes.create({ template: { uuid: "t1" } }, opts);
+    if (message === undefined) {
+      await expect(created).resolves.toMatchObject({ uuid: "u1", metro: "fra" });
+    } else {
+      const err = await created.catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(UnikraftCloudError);
+      expect(err).toMatchObject({ kind: "http" });
+      expect((err as Error).message).toMatch(message);
+    }
+    expect(calls.map((call) => call.init?.method)).toEqual(methods);
   });
 
   it("auto-paginates list() across pages", async () => {
