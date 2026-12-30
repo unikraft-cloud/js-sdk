@@ -54,6 +54,11 @@ const MAX_RETRIES = 2;
 
 const SWEEPS_PER_TIMEOUT = 10;
 
+// Node counts the unsent part of an upload as session memory. Above its
+// default limit of 10 MB, it drops the answers of other requests, so a create
+// that ran looks like one that failed.
+const MAX_SESSION_MEMORY_MB = 2 ** 20;
+
 interface Entry {
   session: ClientHttp2Session;
   inFlight: number;
@@ -163,6 +168,7 @@ export function createDirectSender(
     let connected = false;
     let socket: TLSSocket | undefined;
     const session = http2.connect(origin, {
+      maxSessionMemory: MAX_SESSION_MEMORY_MB,
       // The SDK makes the TLS socket so that it can offer HTTP/1.1 too, and
       // so learn from the handshake that a host speaks only HTTP/1.1. With
       // only `h2` offered, some servers end the handshake with an alert, and

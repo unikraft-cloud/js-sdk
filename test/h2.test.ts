@@ -572,6 +572,37 @@ describe("http2Direct", () => {
     },
   );
 
+  it.each([
+    { thread: "the main thread", worker: false },
+    { thread: "the worker", worker: true },
+  ])("answers a request on $thread while a large upload waits", async ({ worker }) => {
+    let uploading = false;
+    const server = await listenH2((stream, headers, index) => {
+      if (headers[":method"] !== "PUT") return ok(stream, headers, index);
+      stream.pause();
+      uploading = true;
+    });
+    const sender = worker
+      ? createWorkerSender(notSent, Worker)
+      : (await directTransport({})).direct;
+    const url = `https://127.0.0.1:${server.port}/`;
+    const post = () => sender?.send(url, { method: "POST", headers: {}, body: "{}" });
+    const upload = new AbortController();
+
+    try {
+      await vi.waitFor(async () => expect(await post()).toHaveProperty("ok"));
+      const body = "x".repeat(2 ** 24);
+      const { signal } = upload;
+      const sent = sender?.send(url, { method: "PUT", headers: {}, body, signal });
+      sent?.catch(() => {});
+      await vi.waitFor(() => expect(uploading).toBe(true));
+      await expect(post()).resolves.toMatchObject({ status: 200 });
+    } finally {
+      upload.abort();
+      await server.close();
+    }
+  });
+
   it("does not fail a slow upload that still makes progress", async () => {
     const server = await listenH2((stream, headers, index) => {
       const timer = setInterval(() => stream.resume(), 20);

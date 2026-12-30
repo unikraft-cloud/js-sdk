@@ -53,6 +53,9 @@ const dns = require("node:dns");
 const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR, NGHTTP2_REFUSED_STREAM } = http2.constants;
 const { origin, host, port, connectTimeoutMs, stallTimeoutMs, idleTimeoutMs } = workerData;
 const MAX_RETRIES = 2;
+// Node counts the unsent part of an upload as session memory. Above its
+// default limit of 10 MB, it drops the answers of other requests.
+const MAX_SESSION_MEMORY_MB = 2 ** 20;
 const post = (message, transfer) => parentPort.postMessage(message, transfer);
 
 let addresses;
@@ -95,6 +98,7 @@ function connect() {
   let connected = false;
   let socket;
   const s = http2.connect(origin, {
+    maxSessionMemory: MAX_SESSION_MEMORY_MB,
     createConnection: () => {
       socket = tls.connect({
         host,
