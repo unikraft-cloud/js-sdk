@@ -3,7 +3,7 @@
 
 import { Api } from "./api/index.js";
 import { readEnv } from "./core/env.js";
-import { type ApiClientConfig, preconnect } from "./core/http.js";
+import type { ApiClientConfig } from "./core/http.js";
 import {
   CONTROLPLANE_BASE_URL,
   DEFAULT_METRO,
@@ -13,6 +13,7 @@ import {
   metroBaseUrl,
 } from "./core/metro.js";
 import { Session } from "./core/session.js";
+import { preconnect } from "./core/transport.js";
 import { Certificates } from "./resources/certificates.js";
 import { Instances } from "./resources/instances.js";
 import { Sandboxes } from "./resources/sandboxes/index.js";

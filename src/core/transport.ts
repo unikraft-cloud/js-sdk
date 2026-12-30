@@ -6,9 +6,11 @@ import {
   type DirectModules,
   type DirectOptions,
   type DirectSender,
+  splitUrl,
 } from "./h2.js";
 import { createWorkerSender } from "./h2-worker.js";
-import type { FetchLike } from "./http.js";
+import type { ApiClientConfig, FetchLike } from "./http.js";
+import { stripTrailingSlashes } from "./url.js";
 
 /** Opaque undici `Dispatcher` handle. */
 export interface Dispatcher {
@@ -277,4 +279,23 @@ export function sharedTransport(options: TransportOptions): Promise<Transport | 
     shared.set(key, transport);
   }
   return transport;
+}
+
+export function transportOptions(config: ApiClientConfig): TransportOptions {
+  return {
+    proxyFromEnv: config.proxyFromEnv ?? true,
+    http2Direct: (config.http2Direct ?? false) || (config.http2Worker ?? false),
+    http2Worker: config.http2Worker ?? false,
+  };
+}
+
+export function preconnect(config: ApiClientConfig): void {
+  if (typeof config.fetch === "function") return;
+  if (!config.http2Direct && !config.http2Worker) return;
+  try {
+    const { origin } = splitUrl(stripTrailingSlashes(config.baseUrl));
+    sharedTransport(transportOptions(config))
+      .then((transport) => transport?.direct?.open(origin))
+      .catch(() => {});
+  } catch {}
 }

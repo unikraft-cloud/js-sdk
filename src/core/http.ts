@@ -11,6 +11,7 @@ import {
   sharedTransport,
   type Transport,
   type TransportOptions,
+  transportOptions,
 } from "./transport.js";
 import { stripTrailingSlashes } from "./url.js";
 
@@ -321,32 +322,6 @@ function createPace(perMs: number): Pace {
       queue.push(release);
     });
   };
-}
-
-function transportOptions(config: ApiClientConfig): TransportOptions {
-  return {
-    proxyFromEnv: config.proxyFromEnv ?? true,
-    http2Direct: (config.http2Direct ?? false) || (config.http2Worker ?? false),
-    http2Worker: config.http2Worker ?? false,
-  };
-}
-
-/**
- * Opens the HTTP/2 session that the requests of a client with `config` use,
- * to the origin of its base URL, without a request. Does nothing without
- * `http2Direct`, because the global `fetch` opens its connections itself.
- * Never throws: a failed connection is left to the first request, which opens
- * a new one. The session does not keep the process alive.
- */
-export function preconnect(config: ApiClientConfig): void {
-  if (typeof config.fetch === "function") return;
-  if (!config.http2Direct && !config.http2Worker) return;
-  try {
-    const { origin } = splitUrl(stripTrailingSlashes(config.baseUrl));
-    sharedTransport(transportOptions(config))
-      .then((transport) => transport?.direct?.open(origin))
-      .catch(() => {});
-  } catch {}
 }
 
 /** Serialise a query object into a URL search string (form/explode style). */
