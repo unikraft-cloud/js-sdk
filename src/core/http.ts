@@ -110,9 +110,9 @@ export interface ApiClientConfig {
    * then shares one connection, and costs the main thread less CPU than
    * `fetch`. The SDK opens the session when a client names its metro
    * (`metro`, `baseUrl` or `UKC_METRO`), so the first request does not wait
-   * for the TLS handshake. On this path, at most 4 instance creates start in
-   * each millisecond, so a burst of creates does not reach the platform at
-   * one moment. The SDK uses `fetch` as before for a host that
+   * for the TLS handshake. Once the session is open, at most 4 instance
+   * creates start in each millisecond, so a burst of creates does not reach
+   * the platform at one moment. The SDK uses `fetch` as before for a host that
    * answers only HTTP/1.1, an `http:` base URL, a proxy from the environment,
    * and event streams. Not used on Bun. Defaults to `false`.
    */
@@ -121,9 +121,9 @@ export interface ApiClientConfig {
    * Run the HTTP/2 session of `http2Direct` in a worker thread, which then
    * does the TLS and the HTTP/2 work of each request. Turns `http2Direct` on.
    * Takes more work off the main thread than `http2Direct` alone, and costs
-   * the process a thread and more CPU in total. Until the worker's session is
-   * up, and if the worker stops, the main thread sends the requests itself.
-   * Defaults to `false`.
+   * the process a thread for each API host and more CPU in total. Until the
+   * worker's session is up, and if the worker stops, the main thread sends the
+   * requests itself. Defaults to `false`.
    */
   http2Worker?: boolean;
 }

@@ -468,8 +468,10 @@ thread less CPU.
 const ukc = new UnikraftCloud({ token, metro: "fra", http2Direct: true });
 ```
 
-The SDK opens the connection when you make the client. On this connection, at
-most 4 instance creates start in each millisecond.
+If the client names its metro, the SDK opens the connection when you make the
+client. Once the connection is open, at most 4 instance creates start in each
+millisecond. When the host limits the number of open requests on a connection,
+the requests above that limit wait for the others.
 
 The SDK still uses `fetch` for event streams, for a host that answers only
 HTTP/1.1, for an `http:` base URL, when a proxy variable is set, and on Bun.
@@ -478,9 +480,10 @@ A test that replaces `globalThis.fetch` (`vi.stubGlobal`, MSW, nock) does not
 see the requests of this option. In such a test, leave the option off or pass
 your mock as `fetch`.
 
-With `http2Worker: true`, a worker thread runs that connection, and the main
-thread only posts each request and reads the answer. Use it when the main
-thread is busy during a burst. The option turns `http2Direct` on.
+With `http2Worker: true`, a worker thread runs that connection, one thread for
+each API host, and the main thread only posts each request and reads the
+answer. Use it when the main thread is busy during a burst. The option turns
+`http2Direct` on.
 
 ## Debugging with a proxy (MITM)
 
