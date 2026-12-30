@@ -26,7 +26,16 @@ const USER_AGENT = "@unikraft/cloud";
 
 /** Configuration for the top-level {@link UnikraftCloud} client. */
 export interface UnikraftCloudConfig
-  extends Pick<ApiClientConfig, "fetch" | "proxyFromEnv" | "http2Direct" | "http2Worker"> {
+  extends Pick<
+    ApiClientConfig,
+    | "fetch"
+    | "proxyFromEnv"
+    | "http2Direct"
+    | "http2Worker"
+    | "http2Wire"
+    | "http2Sessions"
+    | "createsPerMs"
+  > {
   /**
    * Bearer token used for authentication. Falls back to the `UKC_TOKEN`
    * environment variables when omitted.
@@ -129,6 +138,9 @@ function buildSession(config: UnikraftCloudConfig): Session {
     proxyFromEnv: config.proxyFromEnv,
     http2Direct: config.http2Direct,
     http2Worker: config.http2Worker,
+    http2Wire: config.http2Wire,
+    http2Sessions: config.http2Sessions,
+    createsPerMs: config.createsPerMs,
   };
 
   // A named base URL (explicitly, or as the `metro`) is the only endpoint there

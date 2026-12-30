@@ -106,16 +106,16 @@ export interface ApiClientConfig {
    */
   proxyFromEnv?: boolean;
   /**
-   * On Node, send the requests that the SDK reads whole over Node's own
-   * `node:http2` client: one session to each API host. A burst of requests
-   * then shares one connection, and costs the main thread less CPU than
-   * `fetch`. The SDK opens the session when a client names its metro
-   * (`metro`, `baseUrl` or `UKC_METRO`), so the first request does not wait
-   * for the TLS handshake. Once the session is open, at most 4 instance
-   * creates start in each millisecond, so a burst of creates does not reach
-   * the platform at one moment. The SDK uses `fetch` as before for a host that
-   * answers only HTTP/1.1, an `http:` base URL, a proxy from the environment,
-   * and event streams. Not used on Bun. Defaults to `false`.
+   * On Node, send the requests that the SDK reads whole over one HTTP/2
+   * session to each API host (see `http2Sessions`), with Node's own
+   * `node:http2` client (see `http2Wire`). A burst of requests then shares one
+   * connection, and costs the main thread less CPU than `fetch`. The SDK opens
+   * the session when a client names its metro (`metro`, `baseUrl` or
+   * `UKC_METRO`), so the first request does not wait for the TLS handshake.
+   * Once the session is open, `createsPerMs` limits how fast a burst of creates
+   * starts. The SDK uses `fetch` as before for a host that answers only
+   * HTTP/1.1, an `http:` base URL, a proxy from the environment, and event
+   * streams. Not used on Bun. Defaults to `false`.
    */
   http2Direct?: boolean;
   /**
@@ -127,6 +127,27 @@ export interface ApiClientConfig {
    * requests itself. Defaults to `false`.
    */
   http2Worker?: boolean;
+  /**
+   * Use the SDK's own small HTTP/2 client in place of `node:http2` for the
+   * requests of `http2Direct` and `http2Worker`. It sends a header that
+   * repeats, the token included, in full one time, and then as one byte while
+   * the header table of the server holds it. A burst then costs less CPU and
+   * fewer packets. Turns `http2Direct` on. Defaults to `false`.
+   */
+  http2Wire?: boolean;
+  /**
+   * How many HTTP/2 sessions to each API host share the requests, which go to
+   * them in turn. A new connection can send only about 14 kB before the first
+   * answer of the host, so a large burst to a distant host is faster on more
+   * than one. Has an effect only with `http2Direct`. Defaults to `1`.
+   */
+  http2Sessions?: number;
+  /**
+   * How many instance creates start in each millisecond on the path of
+   * `http2Direct`. The limit keeps a burst of creates from reaching the
+   * platform at one moment. `0` means no limit. Defaults to `4`.
+   */
+  createsPerMs?: number;
 }
 
 /**
@@ -268,13 +289,14 @@ const paces = new Map<string, Pace>();
 
 // On one connection, a burst of creates leaves in less than a millisecond,
 // and the platform then starts all the instances at the same moment.
-const CREATES_PER_MS = 4;
+const DEFAULT_CREATES_PER_MS = 4;
 
-function paceFor(origin: string): Pace {
-  let pace = paces.get(origin);
+function paceFor(origin: string, perMs: number): Pace {
+  const key = `${origin} ${perMs}`;
+  let pace = paces.get(key);
   if (!pace) {
-    pace = createPace(CREATES_PER_MS);
-    paces.set(origin, pace);
+    pace = createPace(perMs);
+    paces.set(key, pace);
   }
   return pace;
 }
@@ -380,6 +402,7 @@ export class ApiClient {
   protected readonly proxyFromEnv: boolean;
   readonly #transportOptions?: TransportOptions;
   readonly #released: () => Promise<void>;
+  readonly #createsPerMs: number;
   #transportPromise?: Promise<Transport | undefined>;
   #loaded?: { transport: Transport | undefined };
   readonly #sharedHeaders = new Map<string, Record<string, string>>();
@@ -401,6 +424,7 @@ export class ApiClient {
     this.defaultHeaders = { ...config.headers };
     if (config.userAgent) this.defaultHeaders["User-Agent"] = config.userAgent;
     this.proxyFromEnv = config.proxyFromEnv ?? true;
+    this.#createsPerMs = config.createsPerMs ?? DEFAULT_CREATES_PER_MS;
     if (!hasCustomFetch) this.#transportOptions = transportOptions(config);
     this.#released = hasCustomFetch ? () => Promise.resolve() : socketRelease;
   }
@@ -527,11 +551,12 @@ export class ApiClient {
     if (transport?.direct) {
       try {
         if (
+          this.#createsPerMs > 0 &&
           init.method === "POST" &&
           args.path === "/v1/instances" &&
           transport.direct.takes(url)
         ) {
-          const slot = paceFor(splitUrl(url).origin)(init.signal);
+          const slot = paceFor(splitUrl(url).origin, this.#createsPerMs)(init.signal);
           if (slot) await slot;
         }
         const bytes = accept === "application/octet-stream";

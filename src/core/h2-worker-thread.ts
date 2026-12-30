@@ -2,8 +2,8 @@
 // Copyright (c) 2026, Unikraft GmbH.
 
 // The program of the HTTP/2 worker. `scripts/generate-h2-worker.mjs` compiles
-// this file and `h2.ts` into the string that `h2-worker.ts` gives to the
-// worker.
+// this file, `h2.ts` and `h2-wire.ts` into the string that `h2-worker.ts` gives
+// to the worker.
 
 import dns from "node:dns";
 import http2 from "node:http2";
@@ -11,11 +11,12 @@ import net from "node:net";
 import tls from "node:tls";
 import { type MessagePort, parentPort, workerData } from "node:worker_threads";
 import { CONNECT_TIMEOUT_MS, createDirectSender } from "./h2.js";
+import { wireHttp2 } from "./h2-wire.js";
 import type { FromWorker, ToWorker, WorkerConfig } from "./h2-worker.js";
 import type { LookupAddress, LookupFunction } from "./transport.js";
 
 const port = parentPort as MessagePort;
-const { origin, ...timeouts } = workerData as WorkerConfig;
+const { origin, wire, sessions, ...timeouts } = workerData as WorkerConfig;
 
 let group: FromWorker[] = [];
 function flush() {
@@ -27,6 +28,7 @@ function postSoon(message: FromWorker) {
   if (group.push(message) === 1) process.nextTick(flush);
 }
 
+let firstListUses = sessions ?? 1;
 let addresses: LookupAddress[] | undefined;
 const waiting = new Map<number, (list: LookupAddress[]) => void>();
 let nextLookup = 1;
@@ -39,7 +41,7 @@ const lookup: LookupFunction = (hostname, options, callback) => {
   };
   if (addresses) {
     const list = addresses;
-    addresses = undefined;
+    if (--firstListUses <= 0) addresses = undefined;
     answer(list);
   } else {
     const id = nextLookup++;
@@ -49,7 +51,7 @@ const lookup: LookupFunction = (hostname, options, callback) => {
 };
 
 const sender = createDirectSender(
-  { http2, tls, net },
+  { http2: wire ? wireHttp2 : http2, tls, net },
   {
     ...timeouts,
     // The process does not wait for a worker, so a connection with no request
@@ -64,6 +66,7 @@ const sender = createDirectSender(
     },
     onProtocol: (_origin, protocol) => postSoon({ t: protocol === "h2" ? "up" : "http1" }),
   },
+  sessions,
 );
 
 const cancels = new Map<number, AbortController>();

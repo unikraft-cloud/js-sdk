@@ -38,6 +38,8 @@ export type FromWorker =
 
 export interface WorkerConfig extends Omit<DirectOptions, "cache" | "onProtocol"> {
   origin: string;
+  wire?: boolean;
+  sessions?: number;
 }
 
 interface Pending {
