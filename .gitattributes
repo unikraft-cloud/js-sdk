@@ -1,1 +1,2 @@
 **/*.gen.ts linguist-generated=true
+src/core/h2-worker-source.ts linguist-generated=true
