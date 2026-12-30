@@ -17,13 +17,14 @@ import type { AddressInfo } from "node:net";
 import { connect as connectTcp, createServer as createTcpServer, type Socket } from "node:net";
 import type { TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
-import type { Worker } from "node:worker_threads";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectSender } from "../src/core/h2.js";
 import { createWorkerSender } from "../src/core/h2-worker.js";
 import {
   createTransport,
   type LookupAddress,
+  type LookupFunction,
   type Resolver,
   type Transport,
   type TransportDeps,
@@ -192,6 +193,12 @@ async function sendDirect(transport: Transport, url: string, signal?: AbortSigna
   if (!answer || answer === "not-sent") throw new Error(`the direct path did not send ${url}`);
   return answer;
 }
+
+const notSent: DirectSender = {
+  send: () => Promise.resolve("not-sent"),
+  open: () => true,
+  takes: () => true,
+};
 
 async function listenSilent() {
   const held = new Set<Socket>();
@@ -760,6 +767,58 @@ describe("http2Worker", () => {
       expect(server.seen.filter((s) => s.method === "POST").map((s) => s.session)).toEqual(
         Array(50).fill(0),
       );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("connects to the next address when the first refuses, and asks the main thread for the addresses of each session", async () => {
+    const server = await listenH2();
+    const lookup = vi.fn<LookupFunction>((_hostname, _options, callback) =>
+      callback(null, [{ address: "::1", family: 6 }, ...loopback]),
+    );
+    const sender = createWorkerSender(notSent, Worker, {
+      cache: { lookup, forget: vi.fn() },
+    });
+    const send = () =>
+      sender.send(`https://api.metro.test:${server.port}/`, { method: "GET", headers: {} });
+
+    try {
+      await vi.waitFor(() => expect(send()).resolves.toMatchObject({ status: 200 }));
+      const [first] = server.sessions;
+      await new Promise<void>((resolve) => first?.close(resolve));
+      await expect(send()).resolves.toMatchObject({ status: 200 });
+      expect(server.sessions).toHaveLength(2);
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("answers the next request, and opens no connection, when an answer of the DNS comes too late", async () => {
+    const server = await listenH2();
+    let late: (() => void) | undefined;
+    const lookup = vi.fn<LookupFunction>((_hostname, _options, callback) => {
+      const answer = () => callback(null, loopback);
+      if (lookup.mock.calls.length === 2) late = answer;
+      else answer();
+    });
+    const sender = createWorkerSender(notSent, Worker, {
+      connectTimeoutMs: 200,
+      cache: { lookup, forget: vi.fn() },
+    });
+    const send = () =>
+      sender.send(`https://api.metro.test:${server.port}/`, { method: "GET", headers: {} });
+
+    try {
+      await vi.waitFor(() => expect(send()).resolves.toMatchObject({ status: 200 }));
+      await new Promise<void>((resolve) => server.sessions[0]?.close(resolve));
+      await expect(send()).rejects.toMatchObject({ code: "ETIMEDOUT" });
+      await expect(send()).resolves.toMatchObject({ status: 200 });
+      late?.();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(lookup).toHaveBeenCalledTimes(3);
+      expect(server.sessions).toHaveLength(2);
     } finally {
       await server.close();
     }

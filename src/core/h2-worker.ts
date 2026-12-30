@@ -14,10 +14,10 @@ import {
   splitUrl,
   toResponse,
 } from "./h2.js";
-import type { CachedLookup } from "./transport.js";
+import type { CachedLookup, LookupAddress } from "./transport.js";
 
 type ToWorker =
-  | { t: "addr"; address?: string; family?: number }
+  | { t: "addr"; id?: number; addresses: LookupAddress[] }
   | { t: "req"; id: number; h: Record<string, string>; b?: string }
   | { t: "cancel"; id: number };
 
@@ -25,6 +25,7 @@ type FromWorker =
   | { t: "up" }
   | { t: "http1" }
   | { t: "forget" }
+  | { t: "lookup"; id: number }
   | { t: "res"; id: number; s: number; b: ArrayBuffer }
   | { t: "not-sent"; id: number }
   | { t: "err"; id: number; m: string; c?: string };
@@ -54,7 +55,9 @@ const { origin, host, port, connectTimeoutMs, stallTimeoutMs, idleTimeoutMs } = 
 const MAX_RETRIES = 2;
 const post = (message, transfer) => parentPort.postMessage(message, transfer);
 
-let address;
+let addresses;
+const waiting = new Map();
+let nextLookup = 1;
 let session;
 let tlsTicket;
 let inFlight = 0;
@@ -63,9 +66,20 @@ const entries = new WeakMap();
 const streams = new Map();
 
 function lookup(hostname, options, callback) {
-  if (!address) return dns.lookup(hostname, options, callback);
-  if (options.all) callback(null, [address]);
-  else callback(null, address.address, address.family);
+  const answer = (list) => {
+    if (list.length === 0) dns.lookup(hostname, options, callback);
+    else if (options.all) callback(null, list);
+    else callback(null, list[0].address, list[0].family);
+  };
+  if (addresses) {
+    const list = addresses;
+    addresses = undefined;
+    answer(list);
+  } else {
+    const id = nextLookup++;
+    waiting.set(id, answer);
+    post({ t: "lookup", id });
+  }
 }
 
 function timeoutError(message) {
@@ -109,7 +123,7 @@ function connect() {
     if (error && error.code === "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL") {
       http1Only();
     } else {
-      address = undefined;
+      addresses = undefined;
       post({ t: "forget" });
     }
   };
@@ -211,8 +225,13 @@ function attempt(id, headers, body, retries) {
 
 parentPort.on("message", (m) => {
   if (m.t === "addr") {
-    if (m.address) address = { address: m.address, family: m.family || 4 };
-    if (!session) connect();
+    if (m.id === undefined) {
+      addresses = m.addresses;
+      connect();
+    } else {
+      waiting.get(m.id)(m.addresses);
+      waiting.delete(m.id);
+    }
   } else if (m.t === "req") {
     attempt(m.id, m.h, m.b, { refused: 0, closed: 0 });
   } else if (m.t === "cancel") {
@@ -283,6 +302,14 @@ export function createWorkerSender(
       for (const pending of entry.pending.values()) pending.reject(error);
       entry.pending.clear();
     };
+    const sendAddresses = (id?: number) => {
+      const post = (addresses: LookupAddress[]) =>
+        worker.postMessage({ t: "addr", id, addresses } satisfies ToWorker);
+      if (!cache) return post([]);
+      cache.lookup(host, { all: true }, (error, addresses) => {
+        post(!error && Array.isArray(addresses) ? addresses : []);
+      });
+    };
     worker.on("message", (m: FromWorker) => {
       if (m.t === "up") {
         entry.up = true;
@@ -293,6 +320,8 @@ export function createWorkerSender(
         rest(entry);
       } else if (m.t === "forget") {
         cache?.forget(host);
+      } else if (m.t === "lookup") {
+        sendAddresses(m.id);
       } else {
         const pending = entry.pending.get(m.id);
         if (!pending) return;
@@ -311,16 +340,7 @@ export function createWorkerSender(
     // port of the worker again when a "message" listener is added.
     worker.unref();
 
-    const post = (message: ToWorker) => worker.postMessage(message);
-    if (cache) {
-      cache.lookup(host, {}, (error, address, family) => {
-        post(
-          !error && typeof address === "string" ? { t: "addr", address, family } : { t: "addr" },
-        );
-      });
-    } else {
-      post({ t: "addr" });
-    }
+    sendAddresses();
     return entry;
   }
 

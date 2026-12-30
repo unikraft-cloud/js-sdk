@@ -72,7 +72,6 @@ export interface CachedLookup {
   lookup: LookupFunction;
   /** Drops the answers for a host, so that its next connection resolves it again. */
   forget(hostname: string): void;
-  fresh(hostname: string): boolean;
 }
 
 /** The parts of the `undici` module that this transport uses. */
@@ -207,10 +206,6 @@ export function cachedLookup(
     },
     forget(hostname) {
       for (const family of [0, 4, 6]) answers.delete(keyOf(hostname, family));
-    },
-    fresh(hostname) {
-      const cached = answers.get(keyOf(hostname));
-      return cached !== undefined && cached.expiresAt > now();
     },
   };
 }
