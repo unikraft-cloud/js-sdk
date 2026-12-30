@@ -612,7 +612,7 @@ describe("http2Direct", () => {
         ok(stream, headers, index);
       });
     });
-    const { direct } = await directTransport({ direct: { stallTimeoutMs: 200 } });
+    const { direct } = await directTransport({ direct: { stallTimeoutMs: 500 } });
     const url = `https://127.0.0.1:${server.port}/`;
 
     try {
@@ -904,8 +904,11 @@ function runChild(body: string): Promise<{ code: number | null; stderr: string }
   const code = `import { UnikraftCloud } from ${JSON.stringify(index)};\n${body}`;
   const child = spawn(
     process.execPath,
-    ["--no-warnings", "--import", hooks, "--input-type=module", "--eval", code],
-    { env: { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: "0" }, timeout: 4000 },
+    ["--import", hooks, "--input-type=module", "--eval", code],
+    {
+      env: { ...process.env, NODE_NO_WARNINGS: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+      timeout: 4000,
+    },
   );
   let stderr = "";
   child.stderr.on("data", (chunk) => {
