@@ -56,11 +56,28 @@ interface Seen {
   path: string;
   version: string;
   authorization?: string;
-  acceptEncoding?: string | string[];
+  headers?: IncomingHttpHeaders;
   body: string;
 }
 
 type Handler = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders, index: number) => void;
+
+const oddHeaders = {
+  Connection: "keep-alive",
+  "Accept-Encoding": "gzip",
+  Host: "other.test",
+  "X-Count": 5,
+  "X-None": undefined,
+} as unknown as Record<string, string>;
+
+function expectOddHeaders(seen: Seen | undefined) {
+  const { headers = {} } = seen ?? {};
+  expect(headers).toMatchObject({ "x-count": "5" });
+  expect(headers[":authority"] ?? headers.host).toBe("other.test");
+  for (const name of ["connection", "accept-encoding", "x-none"]) {
+    expect(headers).not.toHaveProperty(name);
+  }
+}
 
 const ok: Handler = (stream) => {
   stream.respond({ ":status": 200, "content-type": "application/json" });
@@ -108,7 +125,7 @@ async function listenH2(handler: Handler = ok, onSession?: (session: Http2Sessio
         path: headers[":path"] as string,
         version: "2.0",
         authorization: headers.authorization,
-        acceptEncoding: headers["accept-encoding"],
+        headers,
         body,
       });
     });
@@ -298,9 +315,8 @@ describe("http2Direct", () => {
       await expect(api.request({ method: "GET", path: "/large" })).resolves.toMatchObject({
         data: "x".repeat(300_000),
       });
-      const headers = { Connection: "keep-alive", "Accept-Encoding": "gzip" };
-      await api.request({ method: "GET", path: "/headers" }, { headers });
-      expect(server.seen.at(-1)).toMatchObject({ path: "/headers", acceptEncoding: undefined });
+      await api.request({ method: "GET", path: "/headers" }, { headers: oddHeaders });
+      expectOddHeaders(server.seen.at(-1));
 
       expect(server.sessions).toHaveLength(1);
       expect(server.seen.filter((s) => s.method === "POST")).toHaveLength(50);
@@ -1024,6 +1040,8 @@ describe("http2Worker", () => {
           api.request({ method: "POST", path: "/v1/instances", body: { k } }),
         ),
       );
+      await api.request({ method: "GET", path: "/headers" }, { headers: oddHeaders });
+      expectOddHeaders(server.seen.at(-1));
       await expect(api.request({ method: "GET", path: "/missing" })).rejects.toMatchObject({
         kind: "http",
         status: 404,
@@ -1122,7 +1140,7 @@ describe("http2Worker", () => {
 
     sender.open(origin);
     const worker = FakeWorker.last as FakeWorker;
-    worker.emit("message", { t: "up" });
+    worker.emit("message", [{ t: "up" }]);
     const sent = sender.send(`${origin}/v1/instances`, { method: "GET", headers: {} });
     worker.emit("exit", 1);
 

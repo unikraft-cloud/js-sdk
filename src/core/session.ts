@@ -6,7 +6,7 @@
 // scope into concrete endpoints.
 
 import { MetrosApi } from "../api/controlplane/metros.gen.js";
-import { type ApiClientConfig, UnikraftCloudError } from "./http.js";
+import { ApiClient, type ApiClientConfig, UnikraftCloudError } from "./http.js";
 import {
   type Metro,
   type MetroEndpoint,
@@ -49,6 +49,7 @@ export class Session {
   /** The single endpoint every scope collapses to, when one was named. */
   readonly pinned?: MetroEndpoint;
 
+  #plugins?: ApiClient;
   #metros?: MetrosApi;
   #discovery?: Promise<MetroEndpoint[]>;
   /** The endpoints discovery reported, by metro code. */
@@ -61,6 +62,12 @@ export class Session {
     this.defaultEndpoint =
       config.pinned ??
       ({ metro: config.defaultMetro, baseUrl: config.platform.baseUrl } as MetroEndpoint);
+  }
+
+  /** The one client that all the plugin APIs of this session go through. */
+  get plugins(): ApiClient {
+    this.#plugins ??= new ApiClient(this.platform);
+    return this.#plugins;
   }
 
   /**

@@ -314,6 +314,19 @@ describe("a client pinned to one metro", () => {
     expect(body).toEqual({ image: "nginx:latest", memory_mb: 256 });
   });
 
+  it("sends the body as it is at the call, when the caller changes it before the answer", async () => {
+    const { fetch, calls } = fakeFetch([ok({ instances: [{ uuid: "u1" }] })]);
+    const { instances } = new UnikraftCloud({ token: "t", metro: "fra", fetch }).api.platform;
+
+    const body = { image: "nginx:latest", name: "a" };
+    const first = instances.createInstance({ body });
+    body.name = "b";
+    await Promise.all([first, instances.createInstance({ body })]);
+
+    const names = calls.map((call) => JSON.parse(call.init?.body as string).name);
+    expect(names).toEqual(["a", "b"]);
+  });
+
   it("create() passes a structured ImageSpec through untouched", async () => {
     const { fetch, calls } = fakeFetch([ok({ instances: [{ uuid: "u1" }] })]);
     const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch });

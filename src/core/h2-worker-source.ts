@@ -41,8 +41,17 @@ function toResponse(status, body) {
         ok: status >= 200 && status < 300,
         status,
         statusText: "",
-        text: () => Promise.resolve(body.toString("utf8")),
-        arrayBuffer: () => Promise.resolve(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)),
+        text() {
+            if (typeof body === "string")
+                return body;
+            return (Buffer.isBuffer(body) ? body : Buffer.from(body)).toString("utf8");
+        },
+        arrayBuffer() {
+            if (body instanceof ArrayBuffer)
+                return body;
+            const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body, "utf8");
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        },
     };
 }
 function timeoutError(message) {
@@ -344,7 +353,16 @@ const node_worker_threads_1 = require("node:worker_threads");
 const h2_js_1 = require("./h2.js");
 const port = node_worker_threads_1.parentPort;
 const { origin, ...timeouts } = node_worker_threads_1.workerData;
-const post = (message, transfer = []) => port.postMessage(message, transfer);
+let group = [];
+function flush() {
+    const messages = group;
+    group = [];
+    port.postMessage(messages);
+}
+function postSoon(message) {
+    if (group.push(message) === 1)
+        process.nextTick(flush);
+}
 let addresses;
 const waiting = new Map();
 let nextLookup = 1;
@@ -366,7 +384,7 @@ const lookup = (hostname, options, callback) => {
     else {
         const id = nextLookup++;
         waiting.set(id, answer);
-        post({ t: "lookup", id });
+        postSoon({ t: "lookup", id });
     }
 };
 const sender = (0, h2_js_1.createDirectSender)({ http2: node_http2_1.default, tls: node_tls_1.default, net: node_net_1.default }, {
@@ -376,13 +394,13 @@ const sender = (0, h2_js_1.createDirectSender)({ http2: node_http2_1.default, tl
         lookup,
         forget: () => {
             addresses = undefined;
-            post({ t: "forget" });
+            postSoon({ t: "forget" });
         },
     },
-    onProtocol: (_origin, protocol) => post({ t: protocol === "h2" ? "up" : "http1" }),
+    onProtocol: (_origin, protocol) => postSoon({ t: protocol === "h2" ? "up" : "http1" }),
 });
 const cancels = new Map();
-port.on("message", (m) => {
+function receive(m) {
     if (m.t === "addr") {
         if (m.id === undefined) {
             addresses = m.addresses;
@@ -397,24 +415,26 @@ port.on("message", (m) => {
         cancels.get(m.id)?.abort();
     }
     else {
-        const { id, path, cancellable, ...init } = m;
+        const { id, path, cancellable, bytes, ...init } = m;
         const cancel = cancellable ? new AbortController() : undefined;
         if (cancel)
             cancels.set(id, cancel);
+        const settle = (message) => {
+            if (cancel)
+                cancels.delete(id);
+            if (!cancel?.signal.aborted)
+                postSoon(message);
+        };
         sender
             .send(origin + path, { ...init, signal: cancel?.signal })
-            .then(async (answer) => {
+            .then((answer) => {
             if (answer === "not-sent")
-                return post({ t: "not-sent", id });
-            const body = await answer.arrayBuffer();
-            post({ t: "res", id, status: answer.status, body }, [body]);
+                return settle({ t: "not-sent", id });
+            const body = bytes ? answer.arrayBuffer() : answer.text();
+            settle({ t: "res", id, status: answer.status, body });
         })
-            .catch((error) => {
-            if (!cancel?.signal.aborted) {
-                post({ t: "err", id, message: String(error?.message), code: error?.code });
-            }
-        })
-            .finally(() => cancels.delete(id));
+            .catch((error) => settle({ t: "err", id, message: String(error?.message), code: error?.code }));
     }
-});
+}
+port.on("message", (messages) => messages.forEach(receive));
 })((id) => (id === "./h2.js" ? h2 : require(id)));`;

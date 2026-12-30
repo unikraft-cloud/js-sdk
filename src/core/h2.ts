@@ -9,6 +9,7 @@ export interface DirectInit {
   method: string;
   headers: Record<string, string>;
   body?: string;
+  bytes?: boolean;
   signal?: AbortSignal | null;
 }
 
@@ -16,8 +17,8 @@ export interface DirectResponse {
   ok: boolean;
   status: number;
   statusText: string;
-  text(): Promise<string>;
-  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): string;
+  arrayBuffer(): ArrayBuffer;
 }
 
 export interface DirectSender {
@@ -93,17 +94,25 @@ function requestHeaders(path: string, init: DirectInit): Record<string, string> 
   return headers;
 }
 
-export function toResponse(status: number, body: Buffer): DirectResponse {
+export function toResponse(status: number, body: string | ArrayBuffer | Buffer): DirectResponse {
   return {
     ok: status >= 200 && status < 300,
     status,
     // HTTP/2 has no reason phrase.
     statusText: "",
-    text: () => Promise.resolve(body.toString("utf8")),
-    arrayBuffer: () =>
-      Promise.resolve(
-        body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer,
-      ),
+    text() {
+      if (typeof body === "string") return body;
+      return (Buffer.isBuffer(body) ? body : Buffer.from(body)).toString("utf8");
+    },
+    arrayBuffer() {
+      if (body instanceof ArrayBuffer) return body;
+      const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body as string, "utf8");
+      // A copy, because a small `Buffer` shares its memory with others.
+      return bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+    },
   };
 }
 

@@ -67,17 +67,18 @@ interface BufferedResponse {
   ok: boolean;
   status: number;
   statusText: string;
-  text(): Promise<string>;
-  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): string | Promise<string>;
+  arrayBuffer(): ArrayBuffer | Promise<ArrayBuffer>;
 }
 
 /** A request that {@link ApiClient} built and has not sent yet. */
 interface Prepared {
   url: string;
-  init: RequestInitWithDispatcher & {
+  init: {
     method: string;
     headers: Record<string, string>;
     body?: string;
+    signal?: AbortSignal;
   };
   transport: Transport | undefined;
 }
@@ -340,6 +341,23 @@ function encodeQuery(query: Record<string, QueryValue> | undefined): string {
   return qs ? `?${qs}` : "";
 }
 
+function httpError(response: BufferedResponse, text: string): UnikraftCloudError {
+  let parsed: unknown;
+  try {
+    parsed = text.length > 0 ? JSON.parse(text) : undefined;
+  } catch {}
+  const envelope = parsed as ApiResponse<unknown> | undefined;
+  return new UnikraftCloudError(
+    envelope?.message ?? `HTTP ${response.status} ${response.statusText}`,
+    {
+      kind: "http",
+      status: response.status,
+      errors: envelope?.errors,
+      body: parsed ?? text,
+    },
+  );
+}
+
 /**
  * Base transport for the generated resource clients. Performs authenticated
  * `fetch` requests and returns the parsed response envelope. Throws
@@ -363,6 +381,8 @@ export class ApiClient {
   readonly #transportOptions?: TransportOptions;
   readonly #released: () => Promise<void>;
   #transportPromise?: Promise<Transport | undefined>;
+  #loaded?: { transport: Transport | undefined };
+  readonly #sharedHeaders = new Map<string, Record<string, string>>();
 
   constructor(config: ApiClientConfig) {
     this.baseUrl = stripTrailingSlashes(config.baseUrl);
@@ -385,36 +405,74 @@ export class ApiClient {
     this.#released = hasCustomFetch ? () => Promise.resolve() : socketRelease;
   }
 
-  #transport(): Promise<Transport | undefined> {
-    if (!this.#transportOptions) return Promise.resolve(undefined);
+  /**
+   * This client with another base URL. It shares the transport and the headers,
+   * so it costs almost nothing to make one for each sandbox.
+   */
+  at(baseUrl: string): Pick<ApiClient, "request" | "bytes" | "stream"> {
+    const here = (options?: CallOptions): CallOptions => ({
+      ...options,
+      baseUrl: options?.baseUrl ?? baseUrl,
+    });
+    return {
+      request: (args, options) => this.request(args, here(options)),
+      bytes: (args, options) => this.bytes(args, here(options)),
+      stream: (args, options) => this.stream(args, here(options)),
+    };
+  }
+
+  async #transport(): Promise<Transport | undefined> {
+    if (!this.#transportOptions) return undefined;
     this.#transportPromise ??= sharedTransport(this.#transportOptions);
-    return this.#transportPromise;
+    const transport = await this.#transportPromise;
+    this.#loaded = { transport };
+    return transport;
+  }
+
+  #headers(accept: string, hasBody: boolean, extra?: Record<string, string>) {
+    const headers: Record<string, string> = { accept, ...this.defaultHeaders, ...extra };
+    if (this.token) headers.authorization = `Bearer ${this.token}`;
+    if (hasBody) headers["content-type"] = "application/json";
+    return headers;
+  }
+
+  /**
+   * The structured clone of `postMessage` copies an object one time only when
+   * many requests in one message share it.
+   */
+  #directHeaders(accept: string, hasBody: boolean, extra?: Record<string, string>) {
+    const key = hasBody ? `${accept}, body` : accept;
+    const shared = extra ? undefined : this.#sharedHeaders.get(key);
+    if (shared) return shared;
+    const headers = this.#headers(accept, hasBody, extra);
+    // `fetch` trims a value and makes it a string. `node:http2` drops a value
+    // that ends in a line break, and `postMessage` cannot copy a `URL`.
+    for (const name in headers) {
+      const value: unknown = headers[name];
+      if (value === undefined) delete headers[name];
+      else headers[name] = String(value).trim();
+    }
+    if (!extra) this.#sharedHeaders.set(key, headers);
+    return headers;
   }
 
   async #prepare(args: RequestArgs, options: CallOptions, accept: string): Promise<Prepared> {
-    const base = stripTrailingSlashes(options.baseUrl ?? this.baseUrl);
-    const url = base + args.path + encodeQuery(args.query);
-
-    const headers: Record<string, string> = {
-      accept,
-      ...this.defaultHeaders,
-      ...options.headers,
-    };
-    if (this.token) headers.authorization = `Bearer ${this.token}`;
-
+    const base =
+      options.baseUrl === undefined ? this.baseUrl : stripTrailingSlashes(options.baseUrl);
     const method = args.method.toUpperCase();
-    const canHaveBody = method !== "GET" && method !== "HEAD";
-    let bodyInit: string | undefined;
-    if (canHaveBody && args.body !== undefined && args.body !== null) {
-      bodyInit = JSON.stringify(args.body);
-      headers["content-type"] = "application/json";
-    }
-
-    return {
-      url,
-      init: { method, headers, body: bodyInit, signal: options.signal },
-      transport: await this.#transport(),
+    const hasBody =
+      method !== "GET" && method !== "HEAD" && args.body !== undefined && args.body !== null;
+    const url = base + args.path + encodeQuery(args.query);
+    const init = {
+      method,
+      headers: this.#transportOptions?.http2Direct
+        ? this.#directHeaders(accept, hasBody, options.headers)
+        : this.#headers(accept, hasBody, options.headers),
+      ...(hasBody && { body: JSON.stringify(args.body) }),
+      ...(options.signal && { signal: options.signal }),
     };
+    const transport = this.#loaded ? this.#loaded.transport : await this.#transport();
+    return { url, init, transport };
   }
 
   #networkError(url: string, transport: Transport | undefined, cause: unknown): UnikraftCloudError {
@@ -441,7 +499,12 @@ export class ApiClient {
     return this.#fetch(await this.#prepare(args, options, accept));
   }
 
-  async #fetch({ url, init, transport }: Prepared): Promise<{ response: Response; url: string }> {
+  async #fetch(prepared: Prepared): Promise<{ response: Response; url: string }> {
+    const { url, transport } = prepared;
+    const init: RequestInitWithDispatcher = {
+      ...prepared.init,
+      headers: { ...prepared.init.headers },
+    };
     let fetchImpl = this.fetchImpl;
     if (transport?.proxy) {
       fetchImpl = transport.proxy.fetch;
@@ -458,7 +521,7 @@ export class ApiClient {
     args: RequestArgs,
     options: CallOptions,
     accept: string,
-  ): Promise<{ response: BufferedResponse; url: string; released: () => Promise<void> }> {
+  ): Promise<{ response: BufferedResponse; url: string; released?: () => Promise<void> }> {
     const prepared = await this.#prepare(args, options, accept);
     const { url, init, transport } = prepared;
     if (transport?.direct) {
@@ -471,10 +534,9 @@ export class ApiClient {
           const slot = paceFor(splitUrl(url).origin)(init.signal);
           if (slot) await slot;
         }
-        const answer = await transport.direct.send(url, init);
-        if (answer !== "not-sent") {
-          return { response: answer, url, released: () => Promise.resolve() };
-        }
+        const bytes = accept === "application/octet-stream";
+        const answer = await transport.direct.send(url, bytes ? { ...init, bytes } : init);
+        if (answer !== "not-sent") return { response: answer, url };
       } catch (cause) {
         throw this.#networkError(url, transport, cause);
       }
@@ -489,7 +551,7 @@ export class ApiClient {
     const { response, url, released } = await this.#sendBuffered(args, options, "application/json");
 
     const text = await response.text();
-    await released();
+    if (released) await released();
     let parsed: unknown;
     if (text.length > 0) {
       try {
@@ -547,27 +609,11 @@ export class ApiClient {
     if (!response.ok) {
       // A failure is still enveloped JSON (and may be an empty body, e.g. the
       // 410 returned for deleted logs), so decode it the way stream() does.
-      const text = await response.text();
-      let parsed: unknown;
-      try {
-        parsed = text.length > 0 ? JSON.parse(text) : undefined;
-      } catch {
-        // Not an envelope; the raw text is reported as the error body instead.
-      }
-      const envelope = parsed as ApiResponse<unknown> | undefined;
-      throw new UnikraftCloudError(
-        envelope?.message ?? `HTTP ${response.status} ${response.statusText}`,
-        {
-          kind: "http",
-          status: response.status,
-          errors: envelope?.errors,
-          body: parsed ?? text,
-        },
-      );
+      throw httpError(response, await response.text());
     }
 
     const bytes = new Uint8Array(await response.arrayBuffer());
-    await released();
+    if (released) await released();
     return bytes;
   }
 
@@ -584,23 +630,7 @@ export class ApiClient {
     const { response, url } = await this.#send(args, options, "text/event-stream");
 
     if (!response.ok) {
-      const text = await response.text();
-      let parsed: unknown;
-      try {
-        parsed = text.length > 0 ? JSON.parse(text) : undefined;
-      } catch {
-        // Not an envelope; the raw text is reported as the error body instead.
-      }
-      const envelope = parsed as ApiResponse<unknown> | undefined;
-      throw new UnikraftCloudError(
-        envelope?.message ?? `HTTP ${response.status} ${response.statusText}`,
-        {
-          kind: "http",
-          status: response.status,
-          errors: envelope?.errors,
-          body: parsed ?? text,
-        },
-      );
+      throw httpError(response, await response.text());
     }
 
     if (!response.body) return;
