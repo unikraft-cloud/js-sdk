@@ -26,7 +26,8 @@ type FromWorker =
   | { t: "http1" }
   | { t: "forget" }
   | { t: "res"; id: number; s: number; b: ArrayBuffer }
-  | { t: "err"; id: number; m: string; c?: string; http1?: boolean };
+  | { t: "not-sent"; id: number }
+  | { t: "err"; id: number; m: string; c?: string };
 
 interface WorkerConfig {
   origin: string;
@@ -144,7 +145,7 @@ function retry(s, retries) {
 
 function attempt(id, headers, body, retries) {
   if (http1) {
-    post({ t: "err", id, m: origin + " does not answer HTTP/2.", http1: true });
+    post({ t: "not-sent", id });
     return;
   }
   const s = session && !session.closed && !session.destroyed ? session : connect();
@@ -170,13 +171,13 @@ function attempt(id, headers, body, retries) {
   };
   const fail = (error) => {
     if (!settle()) return;
-    if (http1) post({ t: "err", id, m: origin + " does not answer HTTP/2.", http1: true });
-    else {
-      const next = stream.rstCode === NGHTTP2_REFUSED_STREAM ? retry(s, retries) : undefined;
-      if (next) return attempt(id, headers, body, next);
-      const cause = sessionError(error);
-      post({ t: "err", id, m: String(cause && cause.message), c: cause && cause.code });
+    if (http1) return post({ t: "not-sent", id });
+    if (stream.rstCode === NGHTTP2_REFUSED_STREAM) {
+      const next = retry(s, retries);
+      return next ? attempt(id, headers, body, next) : post({ t: "not-sent", id });
     }
+    const cause = sessionError(error);
+    post({ t: "err", id, m: String(cause && cause.message), c: cause && cause.code });
   };
   stream.setTimeout(stallTimeoutMs, () => {
     fail(timeoutError(origin + " sent no data for " + stallTimeoutMs + " ms."));
@@ -285,7 +286,7 @@ export function createWorkerSender(
         entry.pending.delete(m.id);
         if (entry.pending.size === 0) worker.unref();
         if (m.t === "res") pending.resolve(toResponse(m.s, Buffer.from(m.b)));
-        else if (m.http1) pending.resolve("not-sent");
+        else if (m.t === "not-sent") pending.resolve("not-sent");
         else pending.reject(Object.assign(new Error(m.m), m.c ? { code: m.c } : {}));
       }
     });

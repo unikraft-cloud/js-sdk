@@ -260,7 +260,7 @@ function socketRelease(): Promise<void> {
 // Taken when this module loads, for the same reason as `nativeSetImmediate`.
 const nativeSetTimeout = setTimeout;
 
-type Pace = () => Promise<void> | undefined;
+type Pace = (signal?: AbortSignal | null) => Promise<void> | undefined;
 
 const paces = new Map<string, Pace>();
 
@@ -297,7 +297,8 @@ function createPace(perMs: number): Pace {
     }
     if (queue.length > 0) timer = nativeSetTimeout(tick, 1);
   };
-  return () => {
+  return (signal) => {
+    if (signal?.aborted) return undefined;
     if (timer === undefined && now() - slotStart >= 1) {
       slotStart = now();
       budget = perMs;
@@ -307,7 +308,18 @@ function createPace(perMs: number): Pace {
       return undefined;
     }
     timer ??= nativeSetTimeout(tick, 1);
-    return new Promise<void>((resolve) => queue.push(resolve));
+    return new Promise<void>((resolve, reject) => {
+      const release = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        queue.splice(queue.indexOf(release), 1);
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      queue.push(release);
+    });
   };
 }
 
@@ -474,12 +486,16 @@ export class ApiClient {
   ): Promise<{ response: BufferedResponse; url: string; released: () => Promise<void> }> {
     const prepared = await this.#prepare(args, options, accept);
     const { url, init, transport } = prepared;
-    if (transport?.direct?.takes(url) && args.method === "POST" && args.path === "/v1/instances") {
-      const slot = paceFor(splitUrl(url).origin)();
-      if (slot) await slot;
-    }
     if (transport?.direct) {
       try {
+        if (
+          init.method === "POST" &&
+          args.path === "/v1/instances" &&
+          transport.direct.takes(url)
+        ) {
+          const slot = paceFor(splitUrl(url).origin)(init.signal);
+          if (slot) await slot;
+        }
         const answer = await transport.direct.send(url, init);
         if (answer !== "not-sent") {
           return { response: answer, url, released: () => Promise.resolve() };

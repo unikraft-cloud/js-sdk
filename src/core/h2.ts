@@ -74,7 +74,11 @@ export function splitUrl(url: string): { origin: string; path: string } {
 
 export function requestHeaders(path: string, init: DirectInit): Record<string, string> {
   const headers: Record<string, string> = { ":method": init.method, ":path": path };
-  for (const name in init.headers) headers[name.toLowerCase()] = init.headers[name] as string;
+  for (const name in init.headers) {
+    const lower = name.toLowerCase();
+    if (lower !== "accept-encoding" && lower !== "connection")
+      headers[lower] = init.headers[name] as string;
+  }
   if (init.body !== undefined) headers["content-length"] = String(Buffer.byteLength(init.body));
   return headers;
 }
@@ -300,11 +304,10 @@ export function createDirectSender(
         if (!settle()) return;
         if (signal?.aborted) reject(signal.reason);
         else if (http1Origins.has(origin)) resolve("not-sent");
+        else if (stream.rstCode !== NGHTTP2_REFUSED_STREAM) reject(sessionError(error));
         else {
-          const next =
-            stream.rstCode === NGHTTP2_REFUSED_STREAM ? retry(entry, retries) : undefined;
-          if (next) resolve(attempt(origin, headers, init, next));
-          else reject(sessionError(error));
+          const next = retry(entry, retries);
+          resolve(next ? attempt(origin, headers, init, next) : "not-sent");
         }
       };
       if (signal) {

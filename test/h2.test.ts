@@ -51,6 +51,7 @@ interface Seen {
   path: string;
   version: string;
   authorization?: string;
+  acceptEncoding?: string | string[];
   body: string;
 }
 
@@ -100,6 +101,7 @@ async function listenH2(handler: Handler = ok, onSession?: (session: Http2Sessio
         path: headers[":path"] as string,
         version: "2.0",
         authorization: headers.authorization,
+        acceptEncoding: headers["accept-encoding"],
         body,
       });
     });
@@ -238,6 +240,9 @@ describe("http2Direct", () => {
       await expect(api.request({ method: "GET", path: "/large" })).resolves.toMatchObject({
         data: "x".repeat(300_000),
       });
+      const headers = { Connection: "keep-alive", "Accept-Encoding": "gzip" };
+      await api.request({ method: "GET", path: "/headers" }, { headers });
+      expect(server.seen.at(-1)).toMatchObject({ path: "/headers", acceptEncoding: undefined });
 
       expect(server.sessions).toHaveLength(1);
       expect(server.seen.filter((s) => s.method === "POST")).toHaveLength(50);
@@ -298,35 +303,73 @@ describe("http2Direct", () => {
     }
   });
 
-  it("starts at most 4 creates in each millisecond, and holds no other request", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
-    vi.resetModules();
-    const { UnikraftCloud: Fresh } = await import("../src/index.js");
-    const server = await listenH2();
-    const api = new Fresh({
-      token: "t",
-      baseUrl: `https://127.0.0.1:${server.port}`,
-      http2Direct: true,
-    }).api.platform.instances;
-    const creates = () => server.seen.filter((s) => s.method === "POST").length;
-    const sync = () => api.request({ method: "GET", path: "/v1/instances" });
+  it.each(["POST", "post"])(
+    "starts at most 4 creates (method %s) in each millisecond, drops an aborted one, and holds no other request",
+    async (method) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+      vi.resetModules();
+      const { UnikraftCloud: Fresh } = await import("../src/index.js");
+      const server = await listenH2();
+      const api = new Fresh({
+        token: "t",
+        baseUrl: `https://127.0.0.1:${server.port}`,
+        http2Direct: true,
+      }).api.platform.instances;
+      const creates = () => server.seen.filter((s) => s.method === "POST").length;
+      const sync = () => api.request({ method: "GET", path: "/v1/instances" });
+      const create = (signal?: AbortSignal) =>
+        api.request({ method, path: "/v1/instances" }, { signal });
 
-    try {
-      const all = Promise.all(
-        Array.from({ length: 10 }, () => api.request({ method: "POST", path: "/v1/instances" })),
-      );
-      await sync();
-      expect(creates()).toBe(4);
-      await vi.advanceTimersByTimeAsync(1);
-      await sync();
-      expect(creates()).toBe(8);
-      await vi.advanceTimersByTimeAsync(1);
-      await all;
-      expect(creates()).toBe(10);
-    } finally {
-      await server.close();
-    }
-  });
+      try {
+        const first = Promise.all(Array.from({ length: 4 }, () => create()));
+        const controller = new AbortController();
+        const aborted = create(controller.signal);
+        const rest = Promise.all(Array.from({ length: 6 }, () => create()));
+        await sync();
+        expect(creates()).toBe(4);
+        const reason = new Error("stop");
+        controller.abort(reason);
+        await expect(aborted).rejects.toMatchObject({ kind: "network", cause: reason });
+        await vi.advanceTimersByTimeAsync(1);
+        await sync();
+        expect(creates()).toBe(8);
+        await vi.advanceTimersByTimeAsync(1);
+        await Promise.all([first, rest]);
+        expect(creates()).toBe(10);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { thread: "the main thread", worker: false },
+    { thread: "the worker", worker: true },
+  ])(
+    "sends a request on $thread through fetch when the server refuses it each time",
+    async ({ worker }) => {
+      const server = await listenH2((stream, headers, index) => {
+        const fromFetch = "sec-fetch-mode" in headers;
+        if (headers[":method"] === "GET" || fromFetch) ok(stream, headers, index);
+        else stream.close(constants.NGHTTP2_REFUSED_STREAM);
+      });
+      const api = new UnikraftCloud({
+        token: "t",
+        baseUrl: `https://127.0.0.1:${server.port}`,
+        http2Direct: true,
+        http2Worker: worker,
+      }).api.platform.instances;
+
+      try {
+        if (worker) await workerCarriesRequests(server, api);
+        await expect(api.request({ method: "POST", path: "/v1/instances" })).resolves.toMatchObject(
+          { status: "success" },
+        );
+      } finally {
+        await server.close();
+      }
+    },
+  );
 
   it("opens a new session, which resumes the TLS session, after the server closes the idle one", async () => {
     const server = await listenH2();
