@@ -53,6 +53,7 @@ const dns = require("node:dns");
 const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR, NGHTTP2_REFUSED_STREAM } = http2.constants;
 const { origin, host, port, connectTimeoutMs, stallTimeoutMs, idleTimeoutMs } = workerData;
 const MAX_RETRIES = 2;
+const UPLOAD_PART_BYTES = 64 * 1024;
 // Node counts the unsent part of an upload as session memory. Above its
 // default limit of 10 MB, it drops the answers of other requests.
 const MAX_SESSION_MEMORY_MB = 2 ** 20;
@@ -113,7 +114,8 @@ function connect() {
       return socket;
     },
   });
-  const entry = { socket, inFlight: 0, http1: false, pinging: false, dead: false };
+  const entry = { socket, inFlight: 0, http1: false, pinging: false, dead: false, failed: false, unfinishedUploads: 0, answeredLargeUpload: false, limit: undefined };
+  socket.once("close", () => clearTimeout(entry.limit));
   entries.set(s, entry);
   const drop = () => { if (session === s) session = undefined; };
   const http1Only = () => {
@@ -149,10 +151,18 @@ function connect() {
   });
   s.on("error", () => { clearTimeout(timer); drop(); });
   s.on("close", () => { clearTimeout(timer); drop(); });
-  s.on("goaway", drop);
+  s.on("goaway", (code) => {
+    if (code !== NGHTTP2_NO_ERROR) entry.failed = true;
+    drop();
+    setImmediate(endIfDone, s);
+  });
   const onIdle = () => {
-    if (entry.inFlight === 0) s.close();
-    else s.setTimeout(idleTimeoutMs, onIdle);
+    if (entry.inFlight > 0) {
+      s.setTimeout(idleTimeoutMs, onIdle);
+      return;
+    }
+    s.close();
+    endIfDone(s);
   };
   s.setTimeout(idleTimeoutMs, onIdle);
   session = s;
@@ -163,14 +173,14 @@ function connect() {
 // the network path. A request that gets no answer is then the only sign of it.
 function ping(s) {
   const entry = entries.get(s);
-  if (!entry || entry.pinging || s.connecting || s.closed || s.destroyed) return;
+  if (!entry || entry.pinging || s.connecting || s.destroyed) return;
   entry.pinging = true;
   const timer = setTimeout(() => {
     // A long upload can also delay the answer, so the open requests keep the
     // connection, and only new ones go to another.
     entry.dead = true;
     if (session === s) session = undefined;
-    if (entry.inFlight === 0) discard(s);
+    endIfDone(s);
   }, connectTimeoutMs);
   s.ping((error) => {
     if (error) return;
@@ -184,6 +194,24 @@ function ping(s) {
 function discard(s) {
   s.destroy();
   entries.get(s).socket.destroy();
+}
+
+// A server can answer before the end of an upload, and the rest must still go
+// out. The time limit is for a server that reads no more, or that never closes
+// its side.
+function endIfDone(s) {
+  const entry = entries.get(s);
+  const { socket, dead, failed, answeredLargeUpload } = entry;
+  if (entry.inFlight > 0 || entry.unfinishedUploads > 0 || socket.destroyed) return;
+  if (!dead && !s.closed && !s.destroyed) return;
+  // s.close() can destroy the session. In an event of a stream, that can
+  // corrupt the heap of Node 22.
+  setImmediate(() => s.close());
+  // The kernel can still hold megabytes of an answered upload, and a slow
+  // server answers a ping late. The short limit would cut that upload.
+  const limit = (dead || failed) && !answeredLargeUpload ? connectTimeoutMs : stallTimeoutMs;
+  clearTimeout(entry.limit);
+  entry.limit = setTimeout(discard, limit, s);
 }
 
 function retry(s, retries) {
@@ -213,25 +241,54 @@ function attempt(id, headers, body, retries) {
   let status = 0;
   let declared;
   let settled = false;
+  let sendsRest = false;
+  const stall = setTimeout(() => {
+    fail(timeoutError(origin + " sent no data for " + stallTimeoutMs + " ms."));
+    endRest();
+    ping(s);
+    stream.close(NGHTTP2_CANCEL);
+  }, stallTimeoutMs);
+  let watched = true;
+  const progress = () => { if (watched) stall.refresh(); };
+  const unwatch = () => { watched = false; clearTimeout(stall); };
+  // stream.setTimeout() also restarts when another stream writes, so it cannot
+  // end a stuck upload. The callback of a part sees only this one.
+  const upload = (body) => {
+    progress();
+    if (body.length <= UPLOAD_PART_BYTES) return stream.end(body, progress);
+    const bytes = typeof body === "string" ? Buffer.from(body) : body;
+    stream.write(bytes.subarray(0, UPLOAD_PART_BYTES), (error) => {
+      if (!error && stream.writable) upload(bytes.subarray(UPLOAD_PART_BYTES));
+    });
+  };
   const settle = (answered = false) => {
     if (settled) return false;
     settled = true;
     cancels.delete(id);
-    // An answer can come before the end of the upload. A session that a GOAWAY
-    // closed then still sends the rest, and ends by itself.
-    const stuck = entry.dead || (!answered && (s.closed || s.destroyed));
-    // Node 22 can corrupt its heap when an event of a stream destroys the
-    // session, so this must wait for the next turn.
-    if (--entry.inFlight === 0 && stuck) setImmediate(discard, s);
+    sendsRest = answered && !stream.writableFinished;
+    if (answered && body && body.length > UPLOAD_PART_BYTES) entry.answeredLargeUpload = true;
+    if (sendsRest) entry.unfinishedUploads++;
+    else unwatch();
+    entry.inFlight--;
+    endIfDone(s);
     return true;
+  };
+  const endRest = () => {
+    if (!sendsRest) return;
+    sendsRest = false;
+    entry.unfinishedUploads--;
+    unwatch();
+    endIfDone(s);
   };
   cancels.set(id, () => {
     settle();
-    stream.close(NGHTTP2_CANCEL);
     ping(s);
+    stream.close(NGHTTP2_CANCEL);
   });
   const fail = (error) => {
-    const refused = stream.rstCode === NGHTTP2_REFUSED_STREAM;
+    // Node also gives this code to each stream of a session that ended with it,
+    // and the server can have processed those.
+    const refused = status === 0 && !entry.failed && stream.rstCode === NGHTTP2_REFUSED_STREAM;
     if (!settle()) return;
     if (entry.http1) return post({ t: "not-sent", id });
     if (refused) {
@@ -241,19 +298,19 @@ function attempt(id, headers, body, retries) {
     const cause = sessionError(error);
     post({ t: "err", id, m: String(cause && cause.message), c: cause && cause.code });
   };
-  stream.setTimeout(stallTimeoutMs, () => {
-    fail(timeoutError(origin + " sent no data for " + stallTimeoutMs + " ms."));
-    stream.close(NGHTTP2_CANCEL);
-    ping(s);
-  });
+  const closedEarly = () => {
+    fail(new Error(origin + " closed the stream before its end (code " + stream.rstCode + ")."));
+    if (!stream.writableFinished) stream.close(NGHTTP2_CANCEL);
+  };
   stream.on("response", (h) => {
     status = Number(h[":status"]);
+    progress();
     if (h["content-length"] !== undefined && headers[":method"] !== "HEAD" && status !== 304) declared = Number(h["content-length"]);
   });
-  stream.on("data", (chunk) => { chunks.push(chunk); length += chunk.length; });
+  stream.on("data", (chunk) => { chunks.push(chunk); length += chunk.length; progress(); });
   stream.on("end", () => {
     if (status === 0 || stream.rstCode !== NGHTTP2_NO_ERROR || (declared !== undefined && length !== declared)) {
-      return fail(new Error(origin + " closed the stream before its end (code " + stream.rstCode + ")."));
+      return closedEarly();
     }
     if (!settle(true)) return;
     // The chunks can be views of a shared pool, so they go into one buffer of
@@ -265,7 +322,13 @@ function attempt(id, headers, body, retries) {
     post({ t: "res", id, s: status, b: out }, [out]);
   });
   stream.on("error", fail);
-  if (body !== undefined) stream.end(body);
+  stream.on("close", () => {
+    endRest();
+    // Node 22 can emit only this event when the server resets an upload with
+    // CANCEL.
+    if (!settled) closedEarly();
+  });
+  if (body !== undefined) upload(body);
 }
 
 parentPort.on("message", (m) => {
