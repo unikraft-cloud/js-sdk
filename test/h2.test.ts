@@ -3,6 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import {
   constants,
@@ -10,6 +11,7 @@ import {
   type Http2Session,
   type Http2Stream,
   type IncomingHttpHeaders,
+  type ServerHttp2Session,
   type ServerHttp2Stream,
 } from "node:http2";
 import { createServer as createHttpsServer } from "node:https";
@@ -211,6 +213,15 @@ async function listenSilent() {
       await new Promise((resolve) => server.close(resolve));
     },
   };
+}
+
+function connectionsTo(port: number): number {
+  const remote = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  const established = "01";
+  return readFileSync("/proc/net/tcp", "utf8")
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter((fields) => fields[2] === remote && fields[3] === established).length;
 }
 
 const onLinux = <T>(row: T): T[] => (process.platform === "linux" ? [row] : []);
@@ -457,6 +468,162 @@ describe("http2Direct", () => {
           { status: "success" },
         );
       } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { thread: "the main thread", worker: false },
+    { thread: "the worker", worker: true },
+  ])(
+    "finishes a request on $thread whose connection answers a ping too late",
+    async ({ worker }) => {
+      let finish: (() => void) | undefined;
+      const server = await listenH2((stream, headers, index) => {
+        if (headers[":path"] === "/held") finish = () => ok(stream, headers, index);
+        else ok(stream, headers, index);
+      });
+      const front = await listenFront(server.port);
+      const timeouts = { connectTimeoutMs: 200 };
+      const sender = worker
+        ? createWorkerSender(notSent, Worker, timeouts)
+        : (await directTransport({ direct: timeouts })).direct;
+      const send = (path: string, signal?: AbortSignal) =>
+        sender?.send(`https://127.0.0.1:${front.port}${path}`, {
+          method: "GET",
+          headers: {},
+          signal,
+        });
+      const answered = () =>
+        vi.waitFor(async () =>
+          expect(await send("/", AbortSignal.timeout(100))).toHaveProperty("ok"),
+        );
+
+      try {
+        await answered();
+        const held = send("/held");
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        front.freeze();
+        await answered();
+        front.thaw();
+        finish?.();
+        await expect(held).resolves.toMatchObject({ status: 200 });
+        await vi.waitFor(() => expect(server.sessions[0]?.closed).toBe(true));
+      } finally {
+        front.close();
+        await server.close();
+      }
+    },
+  );
+
+  const { NGHTTP2_NO_ERROR: noError, NGHTTP2_INTERNAL_ERROR: internalError } = constants;
+  it.runIf(process.platform === "linux").each([
+    { thread: "the main thread", worker: false },
+    { thread: "the main thread, GOAWAY", worker: false, before: noError },
+    { thread: "the main thread, GOAWAY with an error", worker: false, before: internalError },
+    { thread: "the main thread, GOAWAY after the abort", worker: false, after: internalError },
+    { thread: "the worker", worker: true },
+    { thread: "the worker, GOAWAY", worker: true, before: noError },
+    { thread: "the worker, GOAWAY with an error", worker: true, before: internalError },
+    { thread: "the worker, GOAWAY after the abort", worker: true, after: internalError },
+  ])(
+    "closes the socket of a dead connection that has an unfinished upload: $thread",
+    async ({ worker, before, after }) => {
+      const window = 2 ** 25;
+      const server = await listenH2(ok, (session) => {
+        session.settings({ initialWindowSize: window });
+        (session as ServerHttp2Session).setLocalWindowSize(window);
+      });
+      const front = await listenFront(server.port);
+      const timeouts = { connectTimeoutMs: 100 };
+      const sender = worker
+        ? createWorkerSender(notSent, Worker, timeouts)
+        : (await directTransport({ direct: timeouts })).direct;
+      const url = `https://127.0.0.1:${front.port}/`;
+
+      try {
+        await vi.waitFor(async () =>
+          expect(await sender?.send(url, { method: "GET", headers: {} })).toHaveProperty("ok"),
+        );
+        front.freeze();
+        const upload = sender?.send(url, {
+          method: "PUT",
+          headers: {},
+          body: "x".repeat(window / 2),
+          signal: AbortSignal.timeout(100),
+        });
+        const goaway = (code: number) => server.sessions[0]?.goaway(code, 2 ** 31 - 1);
+        if (before !== undefined) goaway(before);
+        await expect(upload).rejects.toThrow(/aborted|error code 2/);
+        if (after !== undefined) goaway(after);
+        await vi.waitFor(() => expect(connectionsTo(front.port)).toBe(0));
+      } finally {
+        front.close();
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { thread: "the main thread", worker: false },
+    { thread: "the worker", worker: true },
+  ])(
+    "sends a whole upload on $thread when the server answers it early and sends a GOAWAY",
+    async ({ worker }) => {
+      const server = await listenH2((stream, headers, index) => {
+        ok(stream, headers, index);
+        if (headers[":method"] === "PUT") stream.session?.goaway();
+      });
+      const sender = worker
+        ? createWorkerSender(notSent, Worker)
+        : (await directTransport()).direct;
+      const url = `https://127.0.0.1:${server.port}/`;
+      const body = "x".repeat(4_000_000);
+
+      try {
+        await vi.waitFor(async () =>
+          expect(await sender?.send(url, { method: "GET", headers: {} })).toHaveProperty("ok"),
+        );
+        await expect(
+          sender?.send(url, { method: "PUT", headers: {}, body }),
+        ).resolves.toMatchObject({ status: 200 });
+        await vi.waitFor(() => expect(server.seen.at(-1)?.body.length).toBe(body.length));
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { thread: "the main thread", worker: false, sign: "stalls" },
+    { thread: "the main thread", worker: false, sign: "is aborted" },
+    { thread: "the worker", worker: true, sign: "stalls" },
+    { thread: "the worker", worker: true, sign: "is aborted" },
+  ])(
+    "opens a new connection on $thread when the open one is dead and a request on it $sign",
+    async ({ worker, sign }) => {
+      const server = await listenH2();
+      const front = await listenFront(server.port);
+      const timeouts = { connectTimeoutMs: 200, stallTimeoutMs: sign === "stalls" ? 50 : 5000 };
+      const sender = worker
+        ? createWorkerSender(notSent, Worker, timeouts)
+        : (await directTransport({ direct: timeouts })).direct;
+      const send = (signal?: AbortSignal) =>
+        sender?.send(`https://127.0.0.1:${front.port}/`, { method: "GET", headers: {}, signal });
+      const answered = () =>
+        vi.waitFor(async () => expect(await send(AbortSignal.timeout(100))).toHaveProperty("ok"));
+
+      try {
+        await answered();
+        front.freeze();
+        await expect(send(AbortSignal.timeout(sign === "stalls" ? 5000 : 50))).rejects.toThrow(
+          sign === "stalls" ? "sent no data for 50 ms" : "aborted",
+        );
+        await answered();
+        expect(server.sessions).toHaveLength(2);
+      } finally {
+        front.close();
         await server.close();
       }
     },

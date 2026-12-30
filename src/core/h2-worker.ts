@@ -60,10 +60,9 @@ const waiting = new Map();
 let nextLookup = 1;
 let session;
 let tlsTicket;
-let inFlight = 0;
 let http1 = false;
 const entries = new WeakMap();
-const streams = new Map();
+const cancels = new Map();
 
 function lookup(hostname, options, callback) {
   const answer = (list) => {
@@ -110,7 +109,7 @@ function connect() {
       return socket;
     },
   });
-  const entry = { http1: false };
+  const entry = { socket, inFlight: 0, http1: false, pinging: false, dead: false };
   entries.set(s, entry);
   const drop = () => { if (session === s) session = undefined; };
   const http1Only = () => {
@@ -148,12 +147,39 @@ function connect() {
   s.on("close", () => { clearTimeout(timer); drop(); });
   s.on("goaway", drop);
   const onIdle = () => {
-    if (inFlight === 0) s.close();
+    if (entry.inFlight === 0) s.close();
     else s.setTimeout(idleTimeoutMs, onIdle);
   };
   s.setTimeout(idleTimeoutMs, onIdle);
   session = s;
   return s;
+}
+
+// A connection can die with no FIN and no RST, for example after a change of
+// the network path. A request that gets no answer is then the only sign of it.
+function ping(s) {
+  const entry = entries.get(s);
+  if (!entry || entry.pinging || s.connecting || s.closed || s.destroyed) return;
+  entry.pinging = true;
+  const timer = setTimeout(() => {
+    // A long upload can also delay the answer, so the open requests keep the
+    // connection, and only new ones go to another.
+    entry.dead = true;
+    if (session === s) session = undefined;
+    if (entry.inFlight === 0) discard(s);
+  }, connectTimeoutMs);
+  s.ping((error) => {
+    if (error) return;
+    clearTimeout(timer);
+    entry.pinging = false;
+  });
+}
+
+// s.destroy() waits for a write that a dead connection never finishes, so this
+// function must also destroy the socket.
+function discard(s) {
+  s.destroy();
+  entries.get(s).socket.destroy();
 }
 
 function retry(s, retries) {
@@ -177,23 +203,33 @@ function attempt(id, headers, body, retries) {
     return;
   }
   const entry = entries.get(s);
-  inFlight++;
-  streams.set(id, stream);
+  entry.inFlight++;
   const chunks = [];
   let length = 0;
   let status = 0;
   let settled = false;
-  const settle = () => {
+  const settle = (answered = false) => {
     if (settled) return false;
     settled = true;
-    inFlight--;
-    if (streams.get(id) === stream) streams.delete(id);
+    cancels.delete(id);
+    // An answer can come before the end of the upload. A session that a GOAWAY
+    // closed then still sends the rest, and ends by itself.
+    const stuck = entry.dead || (!answered && (s.closed || s.destroyed));
+    // Node 22 can corrupt its heap when an event of a stream destroys the
+    // session, so this must wait for the next turn.
+    if (--entry.inFlight === 0 && stuck) setImmediate(discard, s);
     return true;
   };
+  cancels.set(id, () => {
+    settle();
+    stream.close(NGHTTP2_CANCEL);
+    ping(s);
+  });
   const fail = (error) => {
+    const refused = stream.rstCode === NGHTTP2_REFUSED_STREAM;
     if (!settle()) return;
     if (entry.http1) return post({ t: "not-sent", id });
-    if (stream.rstCode === NGHTTP2_REFUSED_STREAM) {
+    if (refused) {
       const next = http1 ? undefined : retry(s, retries);
       return next ? attempt(id, headers, body, next) : post({ t: "not-sent", id });
     }
@@ -203,6 +239,7 @@ function attempt(id, headers, body, retries) {
   stream.setTimeout(stallTimeoutMs, () => {
     fail(timeoutError(origin + " sent no data for " + stallTimeoutMs + " ms."));
     stream.close(NGHTTP2_CANCEL);
+    ping(s);
   });
   stream.on("response", (h) => { status = Number(h[":status"]); });
   stream.on("data", (chunk) => { chunks.push(chunk); length += chunk.length; });
@@ -210,7 +247,7 @@ function attempt(id, headers, body, retries) {
     if (status === 0 || stream.rstCode !== NGHTTP2_NO_ERROR) {
       return fail(new Error(origin + " closed the stream before its end (code " + stream.rstCode + ")."));
     }
-    if (!settle()) return;
+    if (!settle(true)) return;
     // The chunks can be views of a shared pool, so they go into one buffer of
     // their own, which the post then transfers without a copy.
     const out = new ArrayBuffer(length);
@@ -235,9 +272,8 @@ parentPort.on("message", (m) => {
   } else if (m.t === "req") {
     attempt(m.id, m.h, m.b, { refused: 0, closed: 0 });
   } else if (m.t === "cancel") {
-    const stream = streams.get(m.id);
-    streams.delete(m.id);
-    if (stream) stream.close(NGHTTP2_CANCEL);
+    const cancel = cancels.get(m.id);
+    if (cancel) cancel();
   }
 });
 `;

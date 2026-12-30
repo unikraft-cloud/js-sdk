@@ -58,7 +58,10 @@ interface Entry {
   session: ClientHttp2Session;
   inFlight: number;
   idleSince: number;
+  socket: TLSSocket | undefined;
   http1: boolean;
+  pinging: boolean;
+  dead: boolean;
 }
 
 interface Waiting {
@@ -180,7 +183,15 @@ export function createDirectSender(
         return socket;
       },
     });
-    const entry: Entry = { session, inFlight: 0, idleSince: sweeps, http1: false };
+    const entry: Entry = {
+      session,
+      socket,
+      inFlight: 0,
+      idleSince: sweeps,
+      http1: false,
+      pinging: false,
+      dead: false,
+    };
     const drop = () => {
       if (sessions.get(origin) === entry) sessions.delete(origin);
     };
@@ -251,6 +262,34 @@ export function createDirectSender(
     return connect(origin, early);
   }
 
+  // A connection can die with no FIN and no RST, for example after a change of
+  // the network path. A request that gets no answer is then the only sign of it.
+  function ping(entry: Entry, origin: string) {
+    const { session } = entry;
+    if (entry.pinging || session.connecting || session.closed || session.destroyed) return;
+    entry.pinging = true;
+    const timer = setTimeout(() => {
+      // A long upload can also delay the answer, so the open requests keep the
+      // connection, and only new ones go to another.
+      entry.dead = true;
+      if (sessions.get(origin) === entry) sessions.delete(origin);
+      if (entry.inFlight === 0) discard(entry);
+    }, connectTimeoutMs);
+    timer.unref();
+    session.ping((error) => {
+      if (error) return;
+      clearTimeout(timer);
+      entry.pinging = false;
+    });
+  }
+
+  // `session.destroy` waits for a write that a dead connection never finishes,
+  // so this function must also destroy the socket.
+  function discard({ session, socket }: Entry) {
+    session.destroy();
+    socket?.destroy();
+  }
+
   function retry(
     entry: Entry,
     { refused, closed }: { refused: number; closed: number },
@@ -290,26 +329,35 @@ export function createDirectSender(
         expire: () => {
           fail(timeoutError(`${origin} sent no data for ${stallTimeoutMs} ms.`));
           stream.close(NGHTTP2_CANCEL);
+          ping(entry, origin);
         },
       };
       waiting.add(wait);
       startSweeper();
-      const settle = () => {
+      const settle = (answered = false) => {
         if (settled) return false;
         settled = true;
         if (--entry.inFlight === 0) {
           entry.idleSince = sweeps;
-          if (!entry.session.destroyed) entry.session.unref();
+          const { closed, destroyed } = entry.session;
+          // An answer can come before the end of the upload. A session that a
+          // GOAWAY closed then still sends the rest, and ends by itself.
+          const stuck = entry.dead || (!answered && (closed || destroyed));
+          // Node 22 can corrupt its heap when an event of a stream destroys the
+          // session, so this must wait for the next turn.
+          if (stuck) setImmediate(discard, entry);
+          else entry.session.unref();
         }
         waiting.delete(wait);
         if (onAbort) signal?.removeEventListener("abort", onAbort);
         return true;
       };
       const fail = (error: unknown) => {
+        const refused = stream.rstCode === NGHTTP2_REFUSED_STREAM;
         if (!settle()) return;
         if (signal?.aborted) reject(signal.reason);
         else if (entry.http1) resolve("not-sent");
-        else if (stream.rstCode !== NGHTTP2_REFUSED_STREAM) reject(sessionError(error));
+        else if (!refused) reject(sessionError(error));
         else {
           const next = http1Origins.has(origin) ? undefined : retry(entry, retries);
           resolve(next ? attempt(origin, headers, init, next) : "not-sent");
@@ -319,6 +367,7 @@ export function createDirectSender(
         onAbort = () => {
           fail(signal.reason);
           stream.close(NGHTTP2_CANCEL);
+          ping(entry, origin);
         };
         signal.addEventListener("abort", onAbort, { once: true });
       }
@@ -339,7 +388,7 @@ export function createDirectSender(
           fail(new Error(`${origin} closed the stream before its end (code ${stream.rstCode}).`));
           return;
         }
-        if (!settle()) return;
+        if (!settle(true)) return;
         resolve(
           toResponse(
             status,
