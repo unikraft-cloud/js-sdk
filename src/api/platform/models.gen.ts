@@ -904,9 +904,7 @@ export interface GetAutoscaleConfigurationsResponseServiceGroup {
  */
 
 export type GetAutoscaleConfigurationsResponseServiceGroupStatus =
-  | "success"
-  | "error"
-  | "unconfigured";
+  "success" | "error" | "unconfigured";
 
 /**
  * The instance template used for an autoscale configuration.
@@ -4302,12 +4300,7 @@ export interface InstanceMigration {
  */
 
 export type InstanceMigrationState =
-  | "waiting"
-  | "queued"
-  | "copying"
-  | "syncing"
-  | "committing"
-  | "aborting";
+  "waiting" | "queued" | "copying" | "syncing" | "committing" | "aborting";
 
 /**
  * A network interface attached to an instance.
@@ -4932,12 +4925,7 @@ export type MutableTemplateInstanceOperation = "set" | "add" | "del";
  */
 
 export type MutableTemplateInstanceProperty =
-  | "tags"
-  | "delete_lock"
-  | "autokill"
-  | "image"
-  | "roms"
-  | "plugins";
+  "tags" | "delete_lock" | "autokill" | "image" | "roms" | "plugins";
 
 /**
  * An object that routes all traffic through another interface.
@@ -6583,11 +6571,7 @@ export type MutableServiceGroupOperation = "set" | "add" | "del";
  */
 
 export type MutableServiceGroupProperty =
-  | "services"
-  | "domains"
-  | "soft_limit"
-  | "hard_limit"
-  | "autokill";
+  "services" | "domains" | "soft_limit" | "hard_limit" | "autokill";
 
 /**
  * A service connects a public-facing port to an internal destination port on

@@ -86,8 +86,7 @@ export function fanoutError(
 
 /** One step of one metro's iterator. */
 type Step<T> =
-  | { id: number; ok: true; result: IteratorResult<T> }
-  | { id: number; ok: false; error: unknown };
+  { id: number; ok: true; result: IteratorResult<T> } | { id: number; ok: false; error: unknown };
 
 /**
  * Iterate `each(endpoint)` for every endpoint concurrently, yielding items as

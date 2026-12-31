@@ -164,8 +164,7 @@ export async function orAbsent<T>(work: Promise<T>): Promise<T | undefined> {
  * await ukc.instances.get({ uuid: "550e8400-e29b-41d4-a716-446655440000" });
  */
 export type Ref =
-  | { uuid: string; name?: never; metro?: Metro }
-  | { name: string; uuid?: never; metro?: Metro };
+  { uuid: string; name?: never; metro?: Metro } | { name: string; uuid?: never; metro?: Metro };
 
 /** A reference as the API accepts it: the identifier alone, without a metro. */
 export type WireRef = { uuid: string; name?: never } | { name: string; uuid?: never };
