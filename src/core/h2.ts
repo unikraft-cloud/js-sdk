@@ -33,11 +33,12 @@ export interface DirectModules {
 }
 
 export interface DirectOptions {
-  cache?: CachedLookup;
+  cache?: Pick<CachedLookup, "lookup" | "forget">;
   connectTimeoutMs?: number;
   stallTimeoutMs?: number;
   idleTimeoutMs?: number;
   earlyConnectTimeoutMs?: number;
+  onProtocol?: (origin: string, protocol: "h2" | "http/1.1") => void;
 }
 
 export const CONNECT_TIMEOUT_MS = 10_000;
@@ -87,7 +88,7 @@ export function splitUrl(url: string): { origin: string; path: string } {
     : { origin: url.slice(0, slash), path: url.slice(slash) };
 }
 
-export function requestHeaders(path: string, init: DirectInit): Record<string, string> {
+function requestHeaders(path: string, init: DirectInit): Record<string, string> {
   const headers: Record<string, string> = { ":method": init.method, ":path": path };
   for (const name in init.headers) {
     const lower = name.toLowerCase();
@@ -134,6 +135,7 @@ export function createDirectSender(
     stallTimeoutMs = STALL_TIMEOUT_MS,
     idleTimeoutMs = IDLE_TIMEOUT_MS,
     earlyConnectTimeoutMs = EARLY_CONNECT_TIMEOUT_MS,
+    onProtocol,
   }: DirectOptions = {},
 ): DirectSender {
   const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR, NGHTTP2_REFUSED_STREAM } = http2.constants;
@@ -143,6 +145,7 @@ export function createDirectSender(
   const http1Only = (origin: string, entry: Entry) => {
     entry.http1 = true;
     http1Origins.add(origin);
+    onProtocol?.(origin, "http/1.1");
   };
 
   const sweepMs = Math.max(5, Math.min(stallTimeoutMs, idleTimeoutMs) / SWEEPS_PER_TIMEOUT);
@@ -255,7 +258,9 @@ export function createDirectSender(
     session.once("connect", () => {
       clearTimeout(timer);
       connected = true;
-      if (session.alpnProtocol !== "h2") {
+      if (session.alpnProtocol === "h2") {
+        onProtocol?.(origin, "h2");
+      } else {
         http1Only(origin, entry);
         session.destroy();
       }
