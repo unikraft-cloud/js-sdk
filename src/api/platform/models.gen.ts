@@ -385,6 +385,10 @@ export interface CreateAutoscaleConfigurationPolicyRequest {
   replace?: boolean;
 }
 
+/**
+ * The response message for creating an autoscale configuration policy.
+ */
+
 export interface CreateAutoscaleConfigurationPolicyResponse {
   /**
    * The status of the response.
@@ -397,11 +401,15 @@ export interface CreateAutoscaleConfigurationPolicyResponse {
   /**
    * The response data for this request.
    */
-  data: CreateAutoscaleConfigurationPolicyResponseData;
+  data?: CreateAutoscaleConfigurationPolicyResponseData;
   /**
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -422,21 +430,21 @@ export interface CreateAutoscaleConfigurationPolicyResponseData {
 
 export interface CreateAutoscaleConfigurationPolicyResponsePolicy {
   /**
-   * The name of the policy.
-   */
-  name: string;
-  /**
-   * The status of the response.
+   * Indicates whether the operation was successful for this item.
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the status.
+   * An optional message providing additional information.
    */
   message?: string;
   /**
-   * An optional error code providing additional information about the status.
+   * An optional error code.
    */
   error?: number;
+  /**
+   * The name of the policy.
+   */
+  name: string;
 }
 
 export interface CreateAutoscaleConfigurationsRequestConfiguration {
@@ -505,11 +513,15 @@ export interface CreateAutoscaleConfigurationsResponse {
   /**
    * The response data for this request.
    */
-  data: CreateAutoscaleConfigurationsResponseData;
+  data?: CreateAutoscaleConfigurationsResponseData;
   /**
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -521,6 +533,18 @@ export interface CreateAutoscaleConfigurationsResponse {
  */
 
 export interface CreateAutoscaleConfigurationsResponseConfigurationsResponse {
+  /**
+   * Indicates whether the operation was successful for this item.
+   */
+  status: ResponseStatus;
+  /**
+   * An optional message providing additional information.
+   */
+  message?: string;
+  /**
+   * An optional error code.
+   */
+  error?: number;
   /**
    * The UUID of the resource.
    */
@@ -534,18 +558,6 @@ export interface CreateAutoscaleConfigurationsResponseConfigurationsResponse {
    * that span multiple nodes.
    */
   node?: string;
-  /**
-   * The status of the response.
-   */
-  status: ResponseStatus;
-  /**
-   * An optional message providing additional information about the status.
-   */
-  message?: string;
-  /**
-   * An optional error code providing additional information about the status.
-   */
-  error?: number;
 }
 
 /**
@@ -555,6 +567,10 @@ export interface CreateAutoscaleConfigurationsResponseConfigurationsResponse {
 export interface CreateAutoscaleConfigurationsResponseData {
   service_groups?: CreateAutoscaleConfigurationsResponseConfigurationsResponse[];
 }
+
+/**
+ * The response message for deleting an autoscale configuration policy.
+ */
 
 export interface DeleteAutoscaleConfigurationPolicyResponse {
   /**
@@ -568,11 +584,15 @@ export interface DeleteAutoscaleConfigurationPolicyResponse {
   /**
    * The response data for this request.
    */
-  data: DeleteAutoscaleConfigurationPolicyResponseData;
+  data?: DeleteAutoscaleConfigurationPolicyResponseData;
   /**
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -593,22 +613,26 @@ export interface DeleteAutoscaleConfigurationPolicyResponseData {
 
 export interface DeleteAutoscaleConfigurationPolicyResponsePoliciesResponse {
   /**
-   * The name of the deleted policy.
-   */
-  name: string;
-  /**
-   * The status of the response.
+   * Indicates whether the operation was successful for this item.
    */
   status: ResponseStatus;
   /**
-   * An optional message providing additional information about the status.
+   * An optional message providing additional information.
    */
   message?: string;
   /**
-   * An optional error code providing additional information about the status.
+   * An optional error code.
    */
   error?: number;
+  /**
+   * The name of the deleted policy.
+   */
+  name: string;
 }
+
+/**
+ * The response message for deleting autoscale configurations.
+ */
 
 export interface DeleteAutoscaleConfigurationsResponse {
   /**
@@ -622,11 +646,15 @@ export interface DeleteAutoscaleConfigurationsResponse {
   /**
    * The response data for this request.
    */
-  data: DeleteAutoscaleConfigurationsResponseData;
+  data?: DeleteAutoscaleConfigurationsResponseData;
   /**
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -647,6 +675,18 @@ export interface DeleteAutoscaleConfigurationsResponseData {
 
 export interface DeleteAutoscaleConfigurationsResponseServiceGroup {
   /**
+   * Indicates whether the operation was successful for this item.
+   */
+  status: ResponseStatus;
+  /**
+   * An optional message providing additional information.
+   */
+  message?: string;
+  /**
+   * An optional error code.
+   */
+  error?: number;
+  /**
    * The UUID of the resource.
    */
   uuid: string;
@@ -659,18 +699,6 @@ export interface DeleteAutoscaleConfigurationsResponseServiceGroup {
    * that span multiple nodes.
    */
   node?: string;
-  /**
-   * The status of the response.
-   */
-  status: ResponseStatus;
-  /**
-   * An optional message providing additional information about the status.
-   */
-  message?: string;
-  /**
-   * An optional error code providing additional information about the status.
-   */
-  error?: number;
 }
 
 /**
@@ -695,6 +723,10 @@ export interface GetAutoscaleConfigurationPolicyRequest {
   name: string;
 }
 
+/**
+ * The response message for getting an autoscale configuration policy.
+ */
+
 export interface GetAutoscaleConfigurationPolicyResponse {
   /**
    * The status of the response.
@@ -707,11 +739,15 @@ export interface GetAutoscaleConfigurationPolicyResponse {
   /**
    * The response data for this request.
    */
-  data: GetAutoscaleConfigurationPolicyResponseData;
+  data?: GetAutoscaleConfigurationPolicyResponseData;
   /**
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
@@ -809,11 +845,15 @@ export interface GetAutoscaleConfigurationsResponse {
   /**
    * The response data for this request.
    */
-  data: GetAutoscaleConfigurationsResponseData;
+  data?: GetAutoscaleConfigurationsResponseData;
   /**
    * A list of errors which may have occurred during the request.
    */
   errors?: ResponseError[];
+  /**
+   * A list of warnings about the request, set also on failed requests.
+   */
+  warnings?: ResponseWarning[];
   /**
    * The operation time in microseconds.
    */
