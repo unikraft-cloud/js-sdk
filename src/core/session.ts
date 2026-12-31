@@ -6,7 +6,7 @@
 // scope into concrete endpoints.
 
 import { MetrosApi } from "../api/controlplane/metros.gen.js";
-import { type ApiClientConfig, UnikraftCloudError } from "./http.js";
+import { ApiClient, type ApiClientConfig, UnikraftCloudError } from "./http.js";
 import {
   type Metro,
   type MetroEndpoint,
@@ -49,6 +49,7 @@ export class Session {
   /** The single endpoint every scope collapses to, when one was named. */
   readonly pinned?: MetroEndpoint;
 
+  #plugins?: { client: ApiClient; fetch: typeof globalThis.fetch };
   #metros?: MetrosApi;
   #discovery?: Promise<MetroEndpoint[]>;
   /** The endpoints discovery reported, by metro code. */
@@ -61,6 +62,17 @@ export class Session {
     this.defaultEndpoint =
       config.pinned ??
       ({ metro: config.defaultMetro, baseUrl: config.platform.baseUrl } as MetroEndpoint);
+  }
+
+  /** The client that all the plugin APIs of this session share. */
+  get plugins(): ApiClient {
+    const { fetch } = globalThis;
+    // An `ApiClient` keeps the global `fetch` that it finds, and a test can
+    // replace that one between two sandboxes.
+    if (this.#plugins?.fetch !== fetch) {
+      this.#plugins = { client: new ApiClient(this.platform), fetch };
+    }
+    return this.#plugins.client;
   }
 
   /**

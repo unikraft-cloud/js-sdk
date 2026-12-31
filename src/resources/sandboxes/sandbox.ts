@@ -13,7 +13,7 @@
 
 import { SandboxPluginApi, type models as sandboxModels } from "@unikraft/cloud-plugin-sandbox-api";
 import { readEnv } from "../../core/env.js";
-import { ApiClient, type CallOptions, UnikraftCloudError } from "../../core/http.js";
+import { type CallOptions, UnikraftCloudError } from "../../core/http.js";
 import type { Metro, MetroEndpoint, MetroScope } from "../../core/metro.js";
 import { pluginBaseUrl } from "../../core/plugin.js";
 import { type ReadyPolicy, waitUntilReady } from "../../core/ready.js";
@@ -122,9 +122,12 @@ export class Sandbox implements AsyncDisposable {
    * const res = await sandbox.api.commands.listCommands();
    * res.data?.commands;
    */
-  readonly api: SandboxPluginApi;
+  get api(): SandboxPluginApi {
+    this.#api ??= new SandboxPluginApi(this.session.plugins.at(this.baseUrl));
+    return this.#api;
+  }
 
-  readonly #instances: Instances;
+  #api?: SandboxPluginApi;
 
   /**
    * @internal Build a sandbox with {@link Sandbox.create},
@@ -136,12 +139,6 @@ export class Sandbox implements AsyncDisposable {
     this.metro = init.endpoint.metro;
     this.pluginName = init.pluginName;
     this.baseUrl = pluginBaseUrl(init.endpoint.baseUrl, init.uuid, init.pluginName);
-    // The SDK's own transport, so a plugin failure is the SDK's own
-    // `UnikraftCloudError`. A plugin-specific token would be set here.
-    this.api = new SandboxPluginApi(
-      new ApiClient({ ...init.session.platform, baseUrl: this.baseUrl }),
-    );
-    this.#instances = new Instances(init.session, init.endpoint.metro);
   }
 
   /**
@@ -214,7 +211,7 @@ export class Sandbox implements AsyncDisposable {
    * await sandbox.instance.update({ memory_mb: 2048 });
    */
   get instance(): InstanceHandle<Instance> {
-    return this.#instances.get({ uuid: this.uuid, metro: this.metro });
+    return new Instances(this.session, this.metro).get({ uuid: this.uuid, metro: this.metro });
   }
 
   /**

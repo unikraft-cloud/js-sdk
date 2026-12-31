@@ -8,6 +8,7 @@ import {
   type DirectSender,
   splitUrl,
 } from "./h2.js";
+import { wireHttp2 } from "./h2-wire.js";
 import { createWorkerSender } from "./h2-worker.js";
 import type { ApiClientConfig, FetchLike } from "./http.js";
 import { stripTrailingSlashes } from "./url.js";
@@ -34,6 +35,8 @@ export interface TransportOptions {
   proxyFromEnv: boolean;
   http2Direct?: boolean;
   http2Worker?: boolean;
+  http2Wire?: boolean;
+  http2Sessions?: number;
 }
 
 /** The boundaries of {@link createTransport}, which a test can replace. */
@@ -252,12 +255,18 @@ export async function createTransport(
   try {
     const [modules] = await Promise.all([loadDirectModules(), loadDns()]);
     const direct = { ...deps.direct, cache: cachedLookup(deps.resolve) };
-    let sender = createDirectSender(modules, direct);
+    const wire = options.http2Wire ?? false;
+    const sessions = options.http2Sessions ?? 1;
+    let sender = createDirectSender(
+      wire ? { ...modules, http2: wireHttp2 } : modules,
+      direct,
+      sessions,
+    );
     if (options.http2Worker) {
       const { Worker } = (await importOptional(
         "node:worker_threads",
       )) as typeof import("node:worker_threads");
-      sender = createWorkerSender(sender, Worker, direct);
+      sender = createWorkerSender(sender, Worker, { ...direct, wire, sessions });
     }
     return { direct: sender };
   } catch {
@@ -272,6 +281,8 @@ export function sharedTransport(options: TransportOptions): Promise<Transport | 
     options.proxyFromEnv,
     options.http2Direct ?? false,
     options.http2Worker ?? false,
+    options.http2Wire ?? false,
+    options.http2Sessions ?? 1,
   ].join("/");
   let transport = shared.get(key);
   if (!transport) {
@@ -284,17 +295,21 @@ export function sharedTransport(options: TransportOptions): Promise<Transport | 
 export function transportOptions(config: ApiClientConfig): TransportOptions {
   return {
     proxyFromEnv: config.proxyFromEnv ?? true,
-    http2Direct: (config.http2Direct ?? false) || (config.http2Worker ?? false),
+    http2Direct:
+      (config.http2Direct ?? false) || (config.http2Worker ?? false) || (config.http2Wire ?? false),
     http2Worker: config.http2Worker ?? false,
+    http2Wire: config.http2Wire ?? false,
+    http2Sessions: Math.max(1, Math.floor(config.http2Sessions || 1)),
   };
 }
 
 export function preconnect(config: ApiClientConfig): void {
   if (typeof config.fetch === "function") return;
-  if (!config.http2Direct && !config.http2Worker) return;
+  const options = transportOptions(config);
+  if (!options.http2Direct) return;
   try {
     const { origin } = splitUrl(stripTrailingSlashes(config.baseUrl));
-    sharedTransport(transportOptions(config))
+    sharedTransport(options)
       .then((transport) => transport?.direct?.open(origin))
       .catch(() => {});
   } catch {}

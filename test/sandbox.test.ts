@@ -1032,3 +1032,18 @@ test("ApiClient satisfies the plugin package's Transport", () => {
   // Checked by `tsc`; the generated plugin classes accept nothing else.
   expectTypeOf<ApiClient>().toExtend<Transport>();
 });
+
+test("a new sandbox uses the global fetch of the moment, also when it changed", async () => {
+  onTestFinished(() => void vi.unstubAllGlobals());
+  const [first, second] = [mock(), mock()];
+  vi.stubGlobal("fetch", first.fetchImpl);
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra" });
+  await (await ukc.metro("fra").sandboxes.get({ uuid: "u1" })).api.commands.listCommands();
+
+  vi.stubGlobal("fetch", second.fetchImpl);
+  await (await ukc.metro("fra").sandboxes.get({ uuid: "u1" })).api.commands.listCommands();
+
+  const toPlugin = ({ calls }: ReturnType<typeof mock>) =>
+    calls.filter(({ url }) => url.endsWith("/commands")).length;
+  expect([first, second].map(toPlugin)).toEqual([1, 1]);
+});

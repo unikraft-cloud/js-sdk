@@ -245,6 +245,9 @@ const CLIENT_ONLY_OPTIONS = {
   proxyFromEnv: true,
   http2Direct: true,
   http2Worker: true,
+  http2Wire: true,
+  http2Sessions: true,
+  createsPerMs: true,
 } as const satisfies Record<ClientOnlyOption, true>;
 
 const CLIENT_ONLY_KEYS = Object.keys(CLIENT_ONLY_OPTIONS) as ClientOnlyOption[];

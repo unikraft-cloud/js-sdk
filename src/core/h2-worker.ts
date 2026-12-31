@@ -22,6 +22,7 @@ export type ToWorker =
       method: string;
       headers: Record<string, string>;
       body?: string;
+      bytes?: boolean;
       cancellable?: boolean;
     }
   | { t: "cancel"; id: number };
@@ -32,11 +33,13 @@ export type FromWorker =
   | { t: "forget" }
   | { t: "lookup"; id: number }
   | { t: "not-sent"; id: number }
-  | { t: "res"; id: number; status: number; body: ArrayBuffer }
+  | { t: "res"; id: number; status: number; body: string | ArrayBuffer }
   | { t: "err"; id: number; message: string; code?: string };
 
 export interface WorkerConfig extends Omit<DirectOptions, "cache" | "onProtocol"> {
   origin: string;
+  wire?: boolean;
+  sessions?: number;
 }
 
 interface Pending {
@@ -44,7 +47,10 @@ interface Pending {
   reject: (error: unknown) => void;
 }
 
+const EARLY_FLUSH_LENGTH = 8;
+
 interface WorkerEntry {
+  post(message: ToWorker): void;
   worker: Worker;
   up: boolean;
   retired: boolean;
@@ -91,7 +97,18 @@ export function createWorkerSender(
       execArgv: [],
       workerData: { origin, ...timeouts } satisfies WorkerConfig,
     });
-    const entry: WorkerEntry = { worker, up: false, retired: false, pending: new Map() };
+    let group: ToWorker[] = [];
+    const flush = () => {
+      if (group.length === 0) return;
+      const messages = group;
+      group = [];
+      worker.postMessage(messages);
+    };
+    const post = (message: ToWorker) => {
+      if (group.push(message) === 1) process.nextTick(flush);
+      else if (group.length === EARLY_FLUSH_LENGTH) flush();
+    };
+    const entry: WorkerEntry = { worker, post, up: false, retired: false, pending: new Map() };
     workers.set(origin, entry);
 
     const die = (error: unknown) => {
@@ -100,14 +117,13 @@ export function createWorkerSender(
       entry.pending.clear();
     };
     const sendAddresses = (id?: number) => {
-      const post = (addresses: LookupAddress[]) =>
-        worker.postMessage({ t: "addr", id, addresses } satisfies ToWorker);
-      if (!cache) return post([]);
+      const answer = (addresses: LookupAddress[]) => post({ t: "addr", id, addresses });
+      if (!cache) return answer([]);
       cache.lookup(host, { all: true }, (error, addresses) => {
-        post(!error && Array.isArray(addresses) ? addresses : []);
+        answer(!error && Array.isArray(addresses) ? addresses : []);
       });
     };
-    worker.on("message", (m: FromWorker) => {
+    const receive = (m: FromWorker) => {
       if (m.t === "up") {
         entry.up = true;
       } else if (m.t === "http1") {
@@ -124,11 +140,12 @@ export function createWorkerSender(
         if (!pending) return;
         entry.pending.delete(m.id);
         rest(entry);
-        if (m.t === "res") pending.resolve(toResponse(m.status, Buffer.from(m.body)));
+        if (m.t === "res") pending.resolve(toResponse(m.status, m.body));
         else if (m.t === "not-sent") pending.resolve("not-sent");
         else pending.reject(Object.assign(new Error(m.message), m.code ? { code: m.code } : {}));
       }
-    });
+    };
+    worker.on("message", (messages: FromWorker[]) => messages.forEach(receive));
     worker.on("error", die);
     worker.on("exit", (code) =>
       die(new Error(`The HTTP/2 worker of the SDK stopped (exit code ${code}).`)),
@@ -160,7 +177,7 @@ export function createWorkerSender(
       if (signal) {
         onAbort = () => {
           if (!entry.pending.delete(id)) return;
-          entry.worker.postMessage({ t: "cancel", id } satisfies ToWorker);
+          entry.post({ t: "cancel", id });
           rest(entry);
           reject(signal.reason);
         };
@@ -177,15 +194,16 @@ export function createWorkerSender(
           reject(error);
         },
       });
-      entry.worker.postMessage({
+      entry.post({
         t: "req",
         id,
         path,
         method: init.method,
         headers: init.headers,
         ...(init.body !== undefined && { body: init.body }),
+        ...(init.bytes && { bytes: true }),
         ...(signal && { cancellable: true }),
-      } satisfies ToWorker);
+      });
     });
   }
 

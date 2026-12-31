@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Unikraft GmbH.
 
-import type { ClientHttp2Session, ClientHttp2Stream, IncomingHttpHeaders } from "node:http2";
 import type { TLSSocket } from "node:tls";
 import type { CachedLookup } from "./transport.js";
 
@@ -9,6 +8,7 @@ export interface DirectInit {
   method: string;
   headers: Record<string, string>;
   body?: string;
+  bytes?: boolean;
   signal?: AbortSignal | null;
 }
 
@@ -16,8 +16,8 @@ export interface DirectResponse {
   ok: boolean;
   status: number;
   statusText: string;
-  text(): Promise<string>;
-  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): string;
+  arrayBuffer(): ArrayBuffer;
 }
 
 export interface DirectSender {
@@ -26,8 +26,57 @@ export interface DirectSender {
   open(origin: string): boolean;
 }
 
+export interface AnswerHeaders {
+  ":status"?: unknown;
+  "content-length"?: unknown;
+}
+
+export interface Http2Stream {
+  rstCode?: number;
+  readonly writable?: boolean;
+  readonly writableFinished: boolean;
+  on(event: "response", listener: (headers: AnswerHeaders) => void): unknown;
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+  on(event: "end", listener: () => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "close", listener: () => void): unknown;
+  /** Without this method, `end` calls `onSent` for each part of the body. */
+  write?(part: Buffer, onSent: (error?: Error | null) => void): unknown;
+  end(body: string | Buffer, onSent: () => void): unknown;
+  close(code?: number): void;
+}
+
+export interface Http2Session {
+  readonly connecting: boolean;
+  readonly closed: boolean;
+  readonly destroyed: boolean;
+  readonly alpnProtocol?: string;
+  on(event: "error" | "close", listener: () => void): unknown;
+  /** Without a `code`, `rstCode` alone says if a retry is safe. */
+  on(event: "goaway", listener: (code?: number) => void): unknown;
+  once(event: "connect" | "close", listener: () => void): unknown;
+  request(headers: Record<string, string>, options: { endStream: boolean }): Http2Stream;
+  ping(callback: (error: Error | null) => void): unknown;
+  close(): void;
+  destroy(error?: Error): void;
+  ref(): void;
+  unref(): void;
+}
+
+export interface Http2Module {
+  constants: {
+    NGHTTP2_CANCEL: number;
+    NGHTTP2_NO_ERROR: number;
+    NGHTTP2_REFUSED_STREAM: number;
+  };
+  connect(
+    origin: string,
+    options: { maxSessionMemory?: number; createConnection: () => TLSSocket },
+  ): Http2Session;
+}
+
 export interface DirectModules {
-  http2: typeof import("node:http2");
+  http2: Http2Module;
   tls: typeof import("node:tls");
   net: typeof import("node:net");
 }
@@ -63,7 +112,7 @@ const UPLOAD_PART_BYTES = 64 * 1024;
 const MAX_SESSION_MEMORY_MB = 2 ** 20;
 
 interface Entry {
-  session: ClientHttp2Session;
+  session: Http2Session;
   inFlight: number;
   idleSince: number;
   socket: TLSSocket | undefined;
@@ -99,17 +148,25 @@ function requestHeaders(path: string, init: DirectInit): Record<string, string> 
   return headers;
 }
 
-export function toResponse(status: number, body: Buffer): DirectResponse {
+export function toResponse(status: number, body: string | ArrayBuffer | Buffer): DirectResponse {
   return {
     ok: status >= 200 && status < 300,
     status,
     // HTTP/2 has no reason phrase.
     statusText: "",
-    text: () => Promise.resolve(body.toString("utf8")),
-    arrayBuffer: () =>
-      Promise.resolve(
-        body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer,
-      ),
+    text() {
+      if (typeof body === "string") return body;
+      return (Buffer.isBuffer(body) ? body : Buffer.from(body)).toString("utf8");
+    },
+    arrayBuffer() {
+      if (body instanceof ArrayBuffer) return body;
+      const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body as string, "utf8");
+      // A copy, because a small `Buffer` shares its memory with others.
+      return bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+    },
   };
 }
 
@@ -128,6 +185,23 @@ function sessionError(error: unknown): unknown {
 }
 
 export function createDirectSender(
+  modules: DirectModules,
+  options: DirectOptions = {},
+  sessionsPerOrigin = 1,
+): DirectSender {
+  if (sessionsPerOrigin <= 1) return createSessionSender(modules, options);
+  const senders = Array.from({ length: sessionsPerOrigin }, () =>
+    createSessionSender(modules, options),
+  );
+  let next = 0;
+  return {
+    takes: (url) => senders.every((sender) => sender.takes(url)),
+    send: (url, init) => (senders[next++ % sessionsPerOrigin] as DirectSender).send(url, init),
+    open: (origin) => senders.map((sender) => sender.open(origin)).every(Boolean),
+  };
+}
+
+function createSessionSender(
   { http2, tls, net }: DirectModules,
   {
     cache,
@@ -136,7 +210,7 @@ export function createDirectSender(
     idleTimeoutMs = IDLE_TIMEOUT_MS,
     earlyConnectTimeoutMs = EARLY_CONNECT_TIMEOUT_MS,
     onProtocol,
-  }: DirectOptions = {},
+  }: DirectOptions,
 ): DirectSender {
   const { NGHTTP2_CANCEL, NGHTTP2_NO_ERROR, NGHTTP2_REFUSED_STREAM } = http2.constants;
   const sessions = new Map<string, Entry>();
@@ -273,8 +347,8 @@ export function createDirectSender(
       clearTimeout(timer);
       drop();
     });
-    session.on("goaway", (code: number) => {
-      if (code !== NGHTTP2_NO_ERROR) entry.failed = true;
+    session.on("goaway", (code) => {
+      if (code) entry.failed = true;
       drop();
       setImmediate(endIfDone, entry);
     });
@@ -361,7 +435,7 @@ export function createDirectSender(
         return;
       }
       const entry = sessionFor(origin);
-      const stream: ClientHttp2Stream = entry.session.request(headers, {
+      const stream = entry.session.request(headers, {
         endStream: init.body === undefined,
       });
       if (entry.inFlight++ === 0) entry.session.ref();
@@ -390,7 +464,7 @@ export function createDirectSender(
       // cannot end a stuck upload. The callback of a part sees only this one.
       const upload = (body: string | Buffer) => {
         progress();
-        if (body.length <= UPLOAD_PART_BYTES) {
+        if (!stream.write || body.length <= UPLOAD_PART_BYTES) {
           stream.end(body, progress);
           return;
         }
@@ -443,14 +517,14 @@ export function createDirectSender(
         };
         signal.addEventListener("abort", onAbort, { once: true });
       }
-      stream.on("response", (h: IncomingHttpHeaders) => {
+      stream.on("response", (h) => {
         status = Number(h[":status"]);
         if (h["content-length"] !== undefined && init.method !== "HEAD" && status !== 304) {
           declared = Number(h["content-length"]);
         }
         progress();
       });
-      stream.on("data", (chunk: Buffer) => {
+      stream.on("data", (chunk) => {
         chunks.push(chunk);
         length += chunk.length;
         progress();

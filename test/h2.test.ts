@@ -17,7 +17,7 @@ import {
 import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { connect as connectTcp, createServer as createTcpServer, type Socket } from "node:net";
-import type { TLSSocket } from "node:tls";
+import { createServer as createTlsServer, type TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,9 +31,12 @@ import {
   type Resolver,
   type Transport,
   type TransportDeps,
+  type TransportOptions,
 } from "../src/core/transport.js";
 import { UnikraftCloud } from "../src/index.js";
 import { cert, key } from "./fixtures/tls.js";
+
+const engines = [{ http2Wire: false }, { http2Wire: true }];
 
 const loopback: LookupAddress[] = [{ address: "127.0.0.1", family: 4 }];
 
@@ -56,11 +59,28 @@ interface Seen {
   path: string;
   version: string;
   authorization?: string;
-  acceptEncoding?: string | string[];
+  headers?: IncomingHttpHeaders;
   body: string;
 }
 
 type Handler = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders, index: number) => void;
+
+const oddHeaders = {
+  Connection: "keep-alive",
+  "Accept-Encoding": "gzip",
+  Host: "other.test",
+  "X-Count": 5,
+  "X-None": undefined,
+} as unknown as Record<string, string>;
+
+function expectOddHeaders(seen: Seen | undefined) {
+  const { headers = {} } = seen ?? {};
+  expect(headers).toMatchObject({ "x-count": "5" });
+  expect(headers[":authority"] ?? headers.host).toBe("other.test");
+  for (const name of ["connection", "accept-encoding", "x-none"]) {
+    expect(headers).not.toHaveProperty(name);
+  }
+}
 
 const ok: Handler = (stream) => {
   stream.respond({ ":status": 200, "content-type": "application/json" });
@@ -79,6 +99,9 @@ const byPath: Handler = (stream, headers, index) => {
   } else if (headers[":path"] === "/large") {
     stream.respond({ ":status": 200, "content-type": "application/json" });
     stream.end(JSON.stringify({ status: "success", data: "x".repeat(300_000) }));
+  } else if (/^\/status\/\d+$/.test(headers[":path"] as string)) {
+    stream.respond({ ":status": Number(headers[":path"]?.slice("/status/".length)) });
+    stream.end(JSON.stringify({ status: "error", message: "from the test" }));
   } else {
     ok(stream, headers, index);
   }
@@ -98,6 +121,7 @@ async function listenH2(handler: Handler = ok, onSession?: (session: Http2Sessio
   server.on("stream", (stream, headers) => {
     stream.on("error", () => {});
     let body = "";
+    stream.setEncoding("utf8");
     stream.on("data", (chunk) => {
       body += chunk;
     });
@@ -108,7 +132,7 @@ async function listenH2(handler: Handler = ok, onSession?: (session: Http2Sessio
         path: headers[":path"] as string,
         version: "2.0",
         authorization: headers.authorization,
-        acceptEncoding: headers["accept-encoding"],
+        headers,
         body,
       });
     });
@@ -175,9 +199,12 @@ async function listenFront(to: number) {
   return front;
 }
 
-async function directTransport(deps: TransportDeps = {}, http2Worker = false): Promise<Transport> {
+async function directTransport(
+  options: Partial<TransportOptions>,
+  deps: TransportDeps = {},
+): Promise<Transport> {
   const transport = await createTransport(
-    { proxyFromEnv: true, http2Direct: true, http2Worker },
+    { proxyFromEnv: true, http2Direct: true, ...options },
     { resolve: async () => loopback, ...deps },
   );
   if (!transport?.direct) throw new Error("expected the direct HTTP/2 path");
@@ -278,13 +305,14 @@ async function listenStopped() {
   };
 }
 
-describe("http2Direct", () => {
+describe.each(engines)("http2Direct with http2Wire $http2Wire", ({ http2Wire }) => {
   it("sends the requests of a burst over one HTTP/2 session and reads every kind of answer", async () => {
     const server = await listenH2(byPath);
     const api = new UnikraftCloud({
       token: "t",
       baseUrl: `https://127.0.0.1:${server.port}`,
       http2Direct: true,
+      http2Wire,
     }).api.platform.instances;
 
     try {
@@ -308,9 +336,15 @@ describe("http2Direct", () => {
       await expect(api.request({ method: "GET", path: "/large" })).resolves.toMatchObject({
         data: "x".repeat(300_000),
       });
-      const headers = { Connection: "keep-alive", "Accept-Encoding": "gzip" };
-      await api.request({ method: "GET", path: "/headers" }, { headers });
-      expect(server.seen.at(-1)).toMatchObject({ path: "/headers", acceptEncoding: undefined });
+      await api.request({ method: "GET", path: "/headers" }, { headers: oddHeaders });
+      expectOddHeaders(server.seen.at(-1));
+      const large = { text: "é".repeat(100_000) };
+      await api.request({ method: "PUT", path: "/large", body: large });
+      await vi.waitFor(() =>
+        expect(server.seen.find((s) => s.method === "PUT")?.body.length).toBe(
+          JSON.stringify(large).length,
+        ),
+      );
 
       expect(server.sessions).toHaveLength(1);
       expect(server.seen.filter((s) => s.method === "POST")).toHaveLength(50);
@@ -324,6 +358,44 @@ describe("http2Direct", () => {
       await server.close();
     }
   });
+
+  it.each([201, 400, 408, 429, 500, 502, 503, 504])("reports the status %i", async (status) => {
+    const server = await listenH2(byPath);
+    const transport = await directTransport({ http2Wire });
+
+    try {
+      await expect(
+        sendDirect(transport, `https://api.metro.test:${server.port}/status/${status}`),
+      ).resolves.toMatchObject({ status, ok: status < 300 });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([{ http2Worker: false }, { http2Worker: true }])(
+    "shares the requests between the sessions of http2Sessions (http2Worker: $http2Worker)",
+    async ({ http2Worker }) => {
+      const server = await listenH2();
+      const api = new UnikraftCloud({
+        token: "t",
+        baseUrl: `https://127.0.0.1:${server.port}`,
+        http2Worker,
+        http2Wire,
+        http2Direct: true,
+        http2Sessions: 3,
+      }).api.platform.instances;
+
+      try {
+        await vi.waitFor(async () => {
+          const from = server.seen.length;
+          await Promise.all([1, 2, 3].map(() => api.request({ method: "GET", path: "/" })));
+          expect(new Set(server.seen.slice(from).map((s) => s.session)).size).toBe(3);
+        });
+      } finally {
+        await server.close();
+      }
+    },
+  );
 
   it.each([
     {
@@ -360,12 +432,30 @@ describe("http2Direct", () => {
   ])("sends a refused request again when the server $server", async ({ handler, onSession }) => {
     let sessionsSeen = 0;
     const server = await listenH2(handler, (session) => onSession?.(session, sessionsSeen++));
-    const transport = await directTransport();
+    const transport = await directTransport({ http2Wire });
     const url = `https://api.metro.test:${server.port}/v1/instances`;
 
     try {
       const answers = await Promise.all([1, 2, 3].map(() => sendDirect(transport, url)));
       expect(answers.map((answer) => answer.status)).toEqual([200, 200, 200]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("fails a request, and does not send it again, after a GOAWAY with an error", async () => {
+    const server = await listenH2((stream, _headers, index) => {
+      if (index === 2) stream.session?.goaway(constants.NGHTTP2_INTERNAL_ERROR, 1);
+    });
+    const transport = await directTransport({ http2Wire });
+    const url = `https://api.metro.test:${server.port}/v1/instances`;
+
+    try {
+      const [first, ...above] = [1, 2, 3].map(() => sendDirect(transport, url));
+      first?.catch(() => {});
+      const results = await Promise.allSettled(above);
+      expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      expect(server.seen).toHaveLength(3);
     } finally {
       await server.close();
     }
@@ -382,6 +472,7 @@ describe("http2Direct", () => {
         token: "t",
         baseUrl: `https://127.0.0.1:${server.port}`,
         http2Direct: true,
+        http2Wire,
       }).api.platform.instances;
       const creates = () => server.seen.filter((s) => s.method === "POST").length;
       const sync = () => api.request({ method: "GET", path: "/v1/instances" });
@@ -404,6 +495,38 @@ describe("http2Direct", () => {
         await vi.advanceTimersByTimeAsync(1);
         await Promise.all([first, rest]);
         expect(creates()).toBe(10);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { createsPerMs: 6, sent: 6 },
+    { createsPerMs: 0, sent: 10 },
+  ])(
+    "starts $sent of 10 creates at once with createsPerMs $createsPerMs",
+    async ({ createsPerMs, sent }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+      vi.resetModules();
+      const { UnikraftCloud: Fresh } = await import("../src/index.js");
+      const server = await listenH2();
+      const api = new Fresh({
+        token: "t",
+        baseUrl: `https://127.0.0.1:${server.port}`,
+        http2Direct: true,
+        http2Wire,
+        createsPerMs,
+      }).api.platform.instances;
+
+      try {
+        const creates = Array.from({ length: 10 }, () =>
+          api.request({ method: "POST", path: "/v1/instances" }),
+        );
+        await api.request({ method: "GET", path: "/v1/instances" });
+        expect(server.seen.filter((s) => s.method === "POST")).toHaveLength(sent);
+        await vi.advanceTimersByTimeAsync(1);
+        await Promise.all(creates);
       } finally {
         await server.close();
       }
@@ -434,6 +557,7 @@ describe("http2Direct", () => {
         token: "t",
         baseUrl: `https://127.0.0.1:${front.port}`,
         http2Direct: true,
+        http2Wire,
         http2Worker: worker,
       }).api.platform.instances;
 
@@ -488,7 +612,9 @@ describe("http2Direct", () => {
       creates++;
       refuse(stream);
     });
-    const sender = worker ? createWorkerSender(notSent, Worker) : (await directTransport()).direct;
+    const sender = worker
+      ? createWorkerSender(notSent, Worker, { wire: http2Wire })
+      : (await directTransport({ http2Wire })).direct;
     const url = `https://127.0.0.1:${server.port}/`;
 
     try {
@@ -496,7 +622,7 @@ describe("http2Direct", () => {
         expect(await sender?.send(url, { method: "GET", headers: {} })).toHaveProperty("ok"),
       );
       await expect(sender?.send(url, { method: "POST", headers: {}, body: "{}" })).rejects.toThrow(
-        /code (7|NGHTTP2_REFUSED_STREAM)/,
+        /code (7|NGHTTP2_REFUSED_STREAM)|closed before the answer/,
       );
       expect(creates).toBe(1);
     } finally {
@@ -519,6 +645,7 @@ describe("http2Direct", () => {
         token: "t",
         baseUrl: `https://127.0.0.1:${server.port}`,
         http2Direct: true,
+        http2Wire,
         http2Worker: worker,
       }).api.platform.instances;
 
@@ -547,8 +674,8 @@ describe("http2Direct", () => {
       const front = await listenFront(server.port);
       const timeouts = { connectTimeoutMs: 200 };
       const sender = worker
-        ? createWorkerSender(notSent, Worker, timeouts)
-        : (await directTransport({ direct: timeouts })).direct;
+        ? createWorkerSender(notSent, Worker, { ...timeouts, wire: http2Wire })
+        : (await directTransport({ http2Wire }, { direct: timeouts })).direct;
       const send = (path: string, signal?: AbortSignal) =>
         sender?.send(`https://127.0.0.1:${front.port}${path}`, {
           method: "GET",
@@ -613,8 +740,8 @@ describe("http2Direct", () => {
       const front = await listenFront(server.port);
       const timeouts = { connectTimeoutMs: 100, ...(early && { stallTimeoutMs: 100 }) };
       const sender = worker
-        ? createWorkerSender(notSent, Worker, timeouts)
-        : (await directTransport({ direct: timeouts })).direct;
+        ? createWorkerSender(notSent, Worker, { ...timeouts, wire: http2Wire })
+        : (await directTransport({ http2Wire }, { direct: timeouts })).direct;
       const url = `https://127.0.0.1:${front.port}/`;
 
       try {
@@ -656,8 +783,8 @@ describe("http2Direct", () => {
       uploading = true;
     });
     const sender = worker
-      ? createWorkerSender(notSent, Worker)
-      : (await directTransport({})).direct;
+      ? createWorkerSender(notSent, Worker, { wire: http2Wire })
+      : (await directTransport({ http2Wire })).direct;
     const url = `https://127.0.0.1:${server.port}/`;
     const post = () => sender?.send(url, { method: "POST", headers: {}, body: "{}" });
     const upload = new AbortController();
@@ -690,8 +817,8 @@ describe("http2Direct", () => {
     });
     const timeouts = { stallTimeoutMs: 500 };
     const sender = worker
-      ? createWorkerSender(notSent, Worker, timeouts)
-      : (await directTransport({ direct: timeouts })).direct;
+      ? createWorkerSender(notSent, Worker, { ...timeouts, wire: http2Wire })
+      : (await directTransport({ http2Wire }, { direct: timeouts })).direct;
     const url = `https://127.0.0.1:${server.port}/`;
 
     try {
@@ -725,8 +852,8 @@ describe("http2Direct", () => {
       });
       const timeouts = { stallTimeoutMs: 200 };
       const sender = worker
-        ? createWorkerSender(notSent, Worker, timeouts)
-        : (await directTransport({ direct: timeouts })).direct;
+        ? createWorkerSender(notSent, Worker, { ...timeouts, wire: http2Wire })
+        : (await directTransport({ http2Wire }, { direct: timeouts })).direct;
       const url = `https://127.0.0.1:${server.port}/`;
       const get = () => sender?.send(url, { method: "GET", headers: {} });
 
@@ -828,8 +955,8 @@ describe("http2Direct", () => {
       const front = await listenFront(server.port);
       const timeouts = { connectTimeoutMs: 200 };
       const sender = worker
-        ? createWorkerSender(notSent, Worker, timeouts)
-        : (await directTransport({ direct: timeouts })).direct;
+        ? createWorkerSender(notSent, Worker, { ...timeouts, wire: http2Wire })
+        : (await directTransport({ http2Wire }, { direct: timeouts })).direct;
       const url = `https://127.0.0.1:${front.port}/`;
       const get = (path = "", signal = AbortSignal.timeout(100)) =>
         sender?.send(url + path, { method: "GET", headers: {}, signal });
@@ -875,8 +1002,8 @@ describe("http2Direct", () => {
       const front = await listenFront(server.port);
       const timeouts = { connectTimeoutMs: 200, stallTimeoutMs: sign === "stalls" ? 50 : 5000 };
       const sender = worker
-        ? createWorkerSender(notSent, Worker, timeouts)
-        : (await directTransport({ direct: timeouts })).direct;
+        ? createWorkerSender(notSent, Worker, { ...timeouts, wire: http2Wire })
+        : (await directTransport({ http2Wire }, { direct: timeouts })).direct;
       const send = (signal?: AbortSignal) =>
         sender?.send(`https://127.0.0.1:${front.port}/`, { method: "GET", headers: {}, signal });
       const answered = () =>
@@ -899,7 +1026,7 @@ describe("http2Direct", () => {
 
   it("opens a new session, which resumes the TLS session, after the server closes the idle one", async () => {
     const server = await listenH2();
-    const transport = await directTransport();
+    const transport = await directTransport({ http2Wire });
     const url = `https://api.metro.test:${server.port}/`;
 
     try {
@@ -935,6 +1062,7 @@ describe("http2Direct", () => {
       token: "t",
       baseUrl: `${http1 ? "https" : "http"}://127.0.0.1:${port}`,
       http2Direct: true,
+      http2Wire,
       http2Worker: worker,
     }).api.platform.instances;
 
@@ -952,6 +1080,52 @@ describe("http2Direct", () => {
   });
 
   it.each([
+    { what: "a header that is longer than a frame", value: "x".repeat(17_000), tableSizes: [] },
+    { what: "a header table that shrinks and grows again", value: "x", tableSizes: [0, 4096] },
+  ])("shares one session between requests with $what", async ({ value, tableSizes }) => {
+    const server = await listenH2((stream, headers, index) => {
+      if (index === 0)
+        for (const size of tableSizes) stream.session?.settings({ headerTableSize: size });
+      ok(stream, headers, index);
+    });
+    const { direct } = await directTransport({ http2Wire });
+    const url = `https://api.metro.test:${server.port}/`;
+    const send = (headers: Record<string, string>) => direct?.send(url, { method: "GET", headers });
+
+    try {
+      await send({ authorization: "Bearer t" });
+      const answers = await Promise.all([
+        send({ authorization: "Bearer t", "x-value": value }),
+        send({ authorization: "Bearer t" }),
+      ]);
+      expect(answers).toMatchObject([{ status: 200 }, { status: 200 }]);
+      expect(server.seen.map((s) => [s.session, s.authorization])).toEqual(
+        Array(3).fill([0, "Bearer t"]),
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("holds back no request on a server that names no limit of streams", async () => {
+    const held: (() => void)[] = [];
+    const server = await listenH2((stream, headers, index) => {
+      if (index === 0) return ok(stream, headers, index);
+      if (held.push(() => ok(stream, headers, index)) === 150) for (const answer of held) answer();
+    });
+    const transport = await directTransport({ http2Wire });
+    const url = `https://api.metro.test:${server.port}/`;
+
+    try {
+      await sendDirect(transport, url);
+      await Promise.all(Array.from({ length: 150 }, () => sendDirect(transport, url)));
+      expect(server.sessions).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
     { stage: "the TLS handshake", server: listenSilent, lookup: "answers" },
     ...onLinux({ stage: "the TCP connect", server: listenStopped, lookup: "answers" }),
     { stage: "the address lookup", server: listenSilent, lookup: "never answers" },
@@ -962,7 +1136,10 @@ describe("http2Direct", () => {
       const resolve = vi.fn<Resolver>(() =>
         lookup === "answers" ? Promise.resolve(loopback) : new Promise(() => {}),
       );
-      const transport = await directTransport({ resolve, direct: { connectTimeoutMs: 50 } });
+      const transport = await directTransport(
+        { http2Wire },
+        { resolve, direct: { connectTimeoutMs: 50 } },
+      );
       const url = `https://api.metro.test:${silent.port}/`;
 
       try {
@@ -985,7 +1162,10 @@ describe("http2Direct", () => {
       .mockReturnValueOnce(new Promise(() => {}))
       .mockResolvedValue(loopback);
     vi.useFakeTimers({ toFake: ["setTimeout"] });
-    const transport = await directTransport({ resolve, direct: { earlyConnectTimeoutMs: 50 } });
+    const transport = await directTransport(
+      { http2Wire },
+      { resolve, direct: { earlyConnectTimeoutMs: 50 } },
+    );
     const origin = `https://api.metro.test:${server.port}`;
 
     try {
@@ -1003,7 +1183,7 @@ describe("http2Direct", () => {
     const server = await listenH2((stream, headers, index) => {
       if (index > 0) ok(stream, headers, index);
     });
-    const transport = await directTransport({ direct: { stallTimeoutMs: 50 } });
+    const transport = await directTransport({ http2Wire }, { direct: { stallTimeoutMs: 50 } });
     const url = `https://api.metro.test:${server.port}/`;
 
     try {
@@ -1030,6 +1210,7 @@ describe("http2Direct", () => {
         token: "t",
         baseUrl: `https://127.0.0.1:${server.port}`,
         http2Direct: true,
+        http2Wire,
         http2Worker: worker,
       }).api.platform.instances;
 
@@ -1055,8 +1236,11 @@ describe("http2Direct", () => {
         stream.write("part", () => stream.destroy());
       });
       const sender = worker
-        ? createWorkerSender(notSent, Worker, { cache: cachedLookup(async () => loopback) })
-        : (await directTransport()).direct;
+        ? createWorkerSender(notSent, Worker, {
+            wire: http2Wire,
+            cache: cachedLookup(async () => loopback),
+          })
+        : (await directTransport({ http2Wire })).direct;
       const url = `https://api.metro.test:${server.port}/`;
 
       try {
@@ -1084,7 +1268,7 @@ describe("http2Direct", () => {
           (stream as Http2Stream).on("close", () => resolve(stream.rstCode)),
         );
       });
-      const transport = await directTransport({}, worker);
+      const transport = await directTransport({ http2Wire, http2Worker: worker });
       const origin = `https://api.metro.test:${server.port}`;
       const controller = new AbortController();
 
@@ -1121,6 +1305,192 @@ describe("http2Direct", () => {
   });
 });
 
+type Frame = { type: number; stream: number };
+
+async function listenRaw(onFrame: (frame: Frame, socket: TLSSocket) => void = () => {}) {
+  const received: Buffer[] = [];
+  const sockets: TLSSocket[] = [];
+  const server = createTlsServer({ key, cert, ALPNProtocols: ["h2"] }, (socket) => {
+    sockets.push(socket);
+    socket.on("error", () => {});
+    socket.setNoDelay(true);
+    socket.write(Buffer.from("000000040000000000", "hex"));
+    let rest = Buffer.alloc(0);
+    let preface = 24;
+    socket.on("data", (chunk: Buffer) => {
+      received.push(chunk);
+      rest = Buffer.concat([rest, chunk]);
+      if (preface > 0 && rest.length >= preface) {
+        rest = rest.subarray(preface);
+        preface = 0;
+      }
+      while (preface === 0 && rest.length >= 9 && rest.length >= 9 + rest.readUIntBE(0, 3)) {
+        const size = 9 + rest.readUIntBE(0, 3);
+        onFrame({ type: rest[3] as number, stream: rest.readUInt32BE(5) }, socket);
+        rest = rest.subarray(size);
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `https://api.metro.test:${(server.address() as AddressInfo).port}/`,
+    received: () => Buffer.concat(received).toString("latin1"),
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+const DATA_FRAME = 0x0;
+const HEADERS_FRAME = 0x1;
+const SETTINGS_FRAME = 0x4;
+
+describe("http2Wire", () => {
+  it("reads an answer with padding, a split header block and a Huffman status, in pieces of one byte", async () => {
+    const frame = (type: number, flags: number, payload: string) => {
+      const size = (payload.length / 2).toString(16).padStart(6, "0");
+      const byte = (n: number) => n.toString(16).padStart(2, "0");
+      return `${size}${byte(type)}${byte(flags)}00000001${payload}`;
+    };
+    const tableSizeUpdate = "20";
+    const huffmanStatus502 = "48826c02";
+    const answer = [
+      frame(HEADERS_FRAME, 0x8, `02${tableSizeUpdate}${huffmanStatus502.slice(0, 4)}0000`),
+      frame(0x9, 0x4, huffmanStatus502.slice(4)),
+      frame(0x0, 0x9, `03${Buffer.from("down").toString("hex")}000000`),
+    ].join("");
+    const server = await listenRaw(async ({ type }, socket) => {
+      if (type !== HEADERS_FRAME) return;
+      for (const byte of Buffer.from(answer, "hex")) {
+        await new Promise((resolve) => socket.write(Buffer.of(byte), resolve));
+      }
+    });
+
+    try {
+      const got = await sendDirect(await directTransport({ http2Wire: true }), server.url);
+      expect(got).toMatchObject({ status: 502, ok: false });
+      expect(got.text()).toBe("down");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    { answer: "a RST_STREAM that is too short", bytes: "000000030000000001" },
+    { answer: "a WINDOW_UPDATE that is too short", bytes: "000000080000000000" },
+    { answer: "a GOAWAY that is too short", bytes: "00000407000000000000000000" },
+    {
+      answer: "a body of 4 bytes with a content-length of 10",
+      bytes: "000006010400000001880f0d023130" + "00000400010000000170617274",
+      error: /closed the stream before its end/,
+    },
+    { answer: "a PING that is too long", bytes: `000010060000000000${"00".repeat(16)}` },
+    { answer: "a SETTINGS that is cut", bytes: "000005040000000000" + "0003000000" },
+    {
+      answer: "an index of an empty table",
+      bytes: "000002010500000001" + "88be",
+      error: /header block that the SDK cannot read/,
+    },
+    {
+      answer: "a text that is cut",
+      bytes: "000004010500000001" + "88005f61",
+      error: /header block that the SDK cannot read/,
+    },
+    {
+      answer: "a header block that does not end",
+      bytes: `000000010000000001${"000000090000000001".repeat(64)}`,
+      error: /header block that is too long/,
+    },
+  ])("fails the request, and not the process, on $answer", async ({ bytes, error }) => {
+    const server = await listenRaw(({ type }, socket) => {
+      if (type === HEADERS_FRAME) socket.write(Buffer.from(bytes, "hex"));
+    });
+
+    try {
+      const sent = sendDirect(await directTransport({ http2Wire: true }), server.url);
+      await expect(sent).rejects.toThrow(error ?? /sent a frame of a wrong size/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    { answer: "no status", bytes: "000001010400000001" + "90" },
+    { answer: "a status below 100", bytes: "000005010400000001" + "0803303939" },
+    { answer: "a 1xx status at its end", bytes: "000005010500000001" + "0803313033" },
+    {
+      answer: "a first field that is not the status",
+      bytes: "00000a010500000001" + "0004" + "782d6964" + "03323030",
+    },
+    {
+      answer: "trailers that do not end the stream",
+      bytes: "000001010400000001" + "88" + "000001010400000001" + "88",
+    },
+  ])("fails only the request that gets an answer with $answer", async ({ bytes }) => {
+    const server = await listenRaw(({ type, stream }, socket) => {
+      if (type === HEADERS_FRAME && stream === 3) {
+        socket.write(Buffer.from(`${bytes}00000101050000000388`, "hex"));
+      }
+    });
+    const transport = await directTransport({ http2Wire: true });
+
+    try {
+      const sent = [1, 2].map(() => sendDirect(transport, server.url));
+      const [first, second] = await Promise.allSettled(sent);
+      expect(first).toMatchObject({ reason: { code: "ERR_HTTP2_STREAM_ERROR" } });
+      expect(second).toMatchObject({ value: { status: 200 } });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("sends two large uploads in turns, so that neither waits for the end of the other", async () => {
+    const uploads: number[] = [];
+    const frames = (2 * (3 * 2 ** 20)) / 16_384;
+    const largeWindows = "00000604000000000000047fffffff" + "0000040800000000007fff0000";
+    const server = await listenRaw(({ type, stream }, socket) => {
+      if (type === SETTINGS_FRAME && uploads.length === 0) {
+        socket.write(Buffer.from(largeWindows, "hex"));
+      }
+      if (type === DATA_FRAME) uploads.push(stream);
+    });
+    const transport = await directTransport({ http2Wire: true });
+    const init = { method: "PUT", headers: {}, body: "x".repeat(3 * 2 ** 20) };
+
+    try {
+      const sent = [1, 2].map(() => transport.direct?.send(server.url, init));
+      const settled = Promise.allSettled(sent);
+      await vi.waitFor(() => expect(uploads.length).toBeGreaterThanOrEqual(frames), 4000);
+      const half = uploads.slice(0, frames / 2);
+      expect(half.filter((stream) => stream === 3).length).toBeGreaterThan(frames / 8);
+      await server.close();
+      await settled;
+    } finally {
+      await server.close().catch(() => {});
+    }
+  });
+
+  it("sends a header that repeats, such as the token, one time on a connection", async () => {
+    let requests = 0;
+    const server = await listenRaw(({ type }) => {
+      if (type === HEADERS_FRAME) requests++;
+    });
+    const transport = await directTransport({ http2Wire: true });
+    const init = { method: "GET", headers: { authorization: "Bearer the-token" } };
+
+    try {
+      const sent = [1, 2, 3].map(() => transport.direct?.send(server.url, init));
+      await vi.waitFor(() => expect(requests).toBe(3));
+      expect(server.received().split("Bearer the-token")).toHaveLength(2);
+      await server.close();
+      await expect(Promise.all(sent)).rejects.toMatchObject({ code: "ECONNRESET" });
+    } finally {
+      await server.close().catch(() => {});
+    }
+  });
+});
+
 function runChild(body: string): Promise<{ code: number | null; stderr: string }> {
   const index = fileURLToPath(new URL("../src/index.ts", import.meta.url));
   const hooks = fileURLToPath(new URL("./fixtures/ts-hooks.mjs", import.meta.url));
@@ -1142,13 +1512,14 @@ function runChild(body: string): Promise<{ code: number | null; stderr: string }
   });
 }
 
-describe("the early session", () => {
+describe.each(engines)("the early session with http2Wire $http2Wire", ({ http2Wire }) => {
   it("opens the direct session when the client is made, and the first request uses it", async () => {
     const server = await listenH2();
     const ukc = new UnikraftCloud({
       token: "t",
       baseUrl: `https://127.0.0.1:${server.port}`,
       http2Direct: true,
+      http2Wire,
     });
 
     try {
@@ -1167,6 +1538,7 @@ describe("the early session", () => {
       token: "t",
       baseUrl: `https://127.0.0.1:${silent.port}`,
       http2Direct: true,
+      http2Wire,
     });
 
     await expect(
@@ -1201,7 +1573,7 @@ describe("the early session", () => {
     "lets the process exit by itself when the client $client (worker: $worker)",
     async ({ server: listen, request, worker }) => {
       const server = await listen();
-      const options = `{ token: "t", baseUrl: "https://127.0.0.1:${server.port}", http2Direct: true, http2Worker: ${worker} }`;
+      const options = `{ token: "t", baseUrl: "https://127.0.0.1:${server.port}", http2Wire: ${http2Wire}, http2Direct: true, http2Worker: ${worker} }`;
       const body = request
         ? `const ukc = new UnikraftCloud(${options});
          await ukc.api.platform.instances.request({ method: "GET", path: "/" });`
@@ -1216,13 +1588,14 @@ describe("the early session", () => {
   );
 });
 
-describe("http2Worker", () => {
+describe.each(engines)("http2Worker with http2Wire $http2Wire", ({ http2Wire }) => {
   it("carries the requests on the worker's session once it is up, and reads every kind of answer", async () => {
     const server = await listenH2(byPath);
     const api = new UnikraftCloud({
       token: "t",
       baseUrl: `https://127.0.0.1:${server.port}`,
       http2Worker: true,
+      http2Wire,
     }).api.platform.instances;
 
     try {
@@ -1233,6 +1606,8 @@ describe("http2Worker", () => {
           api.request({ method: "POST", path: "/v1/instances", body: { k } }),
         ),
       );
+      await api.request({ method: "GET", path: "/headers" }, { headers: oddHeaders });
+      expectOddHeaders(server.seen.at(-1));
       await expect(api.request({ method: "GET", path: "/missing" })).rejects.toMatchObject({
         kind: "http",
         status: 404,
@@ -1261,6 +1636,7 @@ describe("http2Worker", () => {
       callback(null, [{ address: "::1", family: 6 }, ...loopback]),
     );
     const sender = createWorkerSender(notSent, Worker, {
+      wire: http2Wire,
       cache: { lookup, forget: vi.fn() },
     });
     const send = () =>
@@ -1288,6 +1664,7 @@ describe("http2Worker", () => {
     });
     const sender = createWorkerSender(notSent, Worker, {
       connectTimeoutMs: 200,
+      wire: http2Wire,
       cache: { lookup, forget: vi.fn() },
     });
     const send = () =>
@@ -1331,7 +1708,7 @@ describe("http2Worker", () => {
 
     sender.open(origin);
     const worker = FakeWorker.last as FakeWorker;
-    worker.emit("message", { t: "up" });
+    worker.emit("message", [{ t: "up" }]);
     const sent = sender.send(`${origin}/v1/instances`, { method: "GET", headers: {} });
     worker.emit("exit", 1);
 

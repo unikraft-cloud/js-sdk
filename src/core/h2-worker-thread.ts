@@ -2,8 +2,8 @@
 // Copyright (c) 2026, Unikraft GmbH.
 
 // The program of the HTTP/2 worker. `scripts/generate-h2-worker.mjs` compiles
-// this file and `h2.ts` into the string that `h2-worker.ts` gives to the
-// worker.
+// this file, `h2.ts` and `h2-wire.ts` into the string that `h2-worker.ts` gives
+// to the worker.
 
 import dns from "node:dns";
 import http2 from "node:http2";
@@ -11,14 +11,24 @@ import net from "node:net";
 import tls from "node:tls";
 import { type MessagePort, parentPort, workerData } from "node:worker_threads";
 import { CONNECT_TIMEOUT_MS, createDirectSender } from "./h2.js";
+import { wireHttp2 } from "./h2-wire.js";
 import type { FromWorker, ToWorker, WorkerConfig } from "./h2-worker.js";
 import type { LookupAddress, LookupFunction } from "./transport.js";
 
 const port = parentPort as MessagePort;
-const { origin, ...timeouts } = workerData as WorkerConfig;
-const post = (message: FromWorker, transfer: ArrayBuffer[] = []) =>
-  port.postMessage(message, transfer);
+const { origin, wire, sessions, ...timeouts } = workerData as WorkerConfig;
 
+let group: FromWorker[] = [];
+function flush() {
+  const messages = group;
+  group = [];
+  port.postMessage(messages);
+}
+function postSoon(message: FromWorker) {
+  if (group.push(message) === 1) process.nextTick(flush);
+}
+
+let firstListUses = sessions ?? 1;
 let addresses: LookupAddress[] | undefined;
 const waiting = new Map<number, (list: LookupAddress[]) => void>();
 let nextLookup = 1;
@@ -31,17 +41,17 @@ const lookup: LookupFunction = (hostname, options, callback) => {
   };
   if (addresses) {
     const list = addresses;
-    addresses = undefined;
+    if (--firstListUses <= 0) addresses = undefined;
     answer(list);
   } else {
     const id = nextLookup++;
     waiting.set(id, answer);
-    post({ t: "lookup", id });
+    postSoon({ t: "lookup", id });
   }
 };
 
 const sender = createDirectSender(
-  { http2, tls, net },
+  { http2: wire ? wireHttp2 : http2, tls, net },
   {
     ...timeouts,
     // The process does not wait for a worker, so a connection with no request
@@ -51,16 +61,17 @@ const sender = createDirectSender(
       lookup,
       forget: () => {
         addresses = undefined;
-        post({ t: "forget" });
+        postSoon({ t: "forget" });
       },
     },
-    onProtocol: (_origin, protocol) => post({ t: protocol === "h2" ? "up" : "http1" }),
+    onProtocol: (_origin, protocol) => postSoon({ t: protocol === "h2" ? "up" : "http1" }),
   },
+  sessions,
 );
 
 const cancels = new Map<number, AbortController>();
 
-port.on("message", (m: ToWorker) => {
+function receive(m: ToWorker) {
   if (m.t === "addr") {
     if (m.id === undefined) {
       addresses = m.addresses;
@@ -72,22 +83,24 @@ port.on("message", (m: ToWorker) => {
   } else if (m.t === "cancel") {
     cancels.get(m.id)?.abort();
   } else {
-    const { id, path, cancellable, ...init } = m;
+    const { id, path, cancellable, bytes, ...init } = m;
     const cancel = cancellable ? new AbortController() : undefined;
     if (cancel) cancels.set(id, cancel);
+    const settle = (message: FromWorker) => {
+      if (cancel) cancels.delete(id);
+      if (!cancel?.signal.aborted) postSoon(message);
+    };
     sender
       .send(origin + path, { ...init, signal: cancel?.signal })
-      .then(async (answer) => {
-        if (answer === "not-sent") return post({ t: "not-sent", id });
-        const body = await answer.arrayBuffer();
-        post({ t: "res", id, status: answer.status, body }, [body]);
+      .then((answer) => {
+        if (answer === "not-sent") return settle({ t: "not-sent", id });
+        const body = bytes ? answer.arrayBuffer() : answer.text();
+        settle({ t: "res", id, status: answer.status, body });
       })
-      .catch((error: { message?: unknown; code?: string }) => {
-        // The main thread rejected a cancelled request already.
-        if (!cancel?.signal.aborted) {
-          post({ t: "err", id, message: String(error?.message), code: error?.code });
-        }
-      })
-      .finally(() => cancels.delete(id));
+      .catch((error: { message?: unknown; code?: string }) =>
+        settle({ t: "err", id, message: String(error?.message), code: error?.code }),
+      );
   }
-});
+}
+
+port.on("message", (messages: ToWorker[]) => messages.forEach(receive));
