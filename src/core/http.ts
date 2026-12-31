@@ -32,12 +32,7 @@ export interface ApiResponse<T = unknown> {
 
 /** A value that can be serialised into a query string. */
 export type QueryValue =
-  | string
-  | number
-  | boolean
-  | Array<string | number | boolean>
-  | undefined
-  | null;
+  string | number | boolean | Array<string | number | boolean> | undefined | null;
 
 /** Per-call options accepted by every generated operation. */
 export interface CallOptions {

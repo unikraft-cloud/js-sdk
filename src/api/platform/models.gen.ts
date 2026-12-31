@@ -904,9 +904,7 @@ export interface GetAutoscaleConfigurationsResponseServiceGroup {
  */
 
 export type GetAutoscaleConfigurationsResponseServiceGroupStatus =
-  | "success"
-  | "error"
-  | "unconfigured";
+  "success" | "error" | "unconfigured";
 
 /**
  * The instance template used for an autoscale configuration.
@@ -970,6 +968,11 @@ export interface Certificate {
    * The time the certificate was created.
    */
   created_at: string;
+  /**
+   * The UUID of the user that owns the certificate. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
   /**
    * The common name (CN) field from the certificate's subject.
    *
@@ -1550,6 +1553,11 @@ export interface Image {
    */
   created_at: string;
   /**
+   * The UUID of the user that owns the image. Only returned to callers
+   * with the `root` permission. Not returned by the image store.
+   */
+  owner?: string;
+  /**
    * Whether the image is an initrd or ROM.
    */
   initrd_or_rom: boolean;
@@ -1732,6 +1740,11 @@ export interface PinImagesResponseImage {
    * The time the image was created. Only set on success.
    */
   created_at?: string;
+  /**
+   * The UUID of the user that owns the image. Only set on success, and
+   * only for callers with the `root` permission.
+   */
+  owner?: string;
   /**
    * The current state of the image (e.g. `ready`). Only set on success.
    */
@@ -3705,6 +3718,11 @@ export interface Instance {
    */
   created_at: string;
   /**
+   * The UUID of the user that owns the instance. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
+  /**
    * The state of the instance. This indicates the current state of the
    * instance, such as whether it is running, stopped, or in an error state.
    */
@@ -4282,12 +4300,7 @@ export interface InstanceMigration {
  */
 
 export type InstanceMigrationState =
-  | "waiting"
-  | "queued"
-  | "copying"
-  | "syncing"
-  | "committing"
-  | "aborting";
+  "waiting" | "queued" | "copying" | "syncing" | "committing" | "aborting";
 
 /**
  * A network interface attached to an instance.
@@ -4912,12 +4925,7 @@ export type MutableTemplateInstanceOperation = "set" | "add" | "del";
  */
 
 export type MutableTemplateInstanceProperty =
-  | "tags"
-  | "delete_lock"
-  | "autokill"
-  | "image"
-  | "roms"
-  | "plugins";
+  "tags" | "delete_lock" | "autokill" | "image" | "roms" | "plugins";
 
 /**
  * An object that routes all traffic through another interface.
@@ -6563,11 +6571,7 @@ export type MutableServiceGroupOperation = "set" | "add" | "del";
  */
 
 export type MutableServiceGroupProperty =
-  | "services"
-  | "domains"
-  | "soft_limit"
-  | "hard_limit"
-  | "autokill";
+  "services" | "domains" | "soft_limit" | "hard_limit" | "autokill";
 
 /**
  * A service connects a public-facing port to an internal destination port on
@@ -6653,6 +6657,11 @@ export interface ServiceGroup {
    * The time the service was created.
    */
   created_at: string;
+  /**
+   * The UUID of the user that owns the service. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
   /**
    * Indicates if the service will stay remain even after the last instance
    * detached. If this is set to false, the service will be deleted when the
@@ -8461,6 +8470,11 @@ export interface Volume {
    * The time the volume was created.
    */
   created_at: string;
+  /**
+   * The UUID of the user that owns the volume. Only returned to callers
+   * with the `root` permission.
+   */
+  owner?: string;
   /**
    * Current state of the volume.
    */
