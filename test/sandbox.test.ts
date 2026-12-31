@@ -16,6 +16,7 @@ import {
   DEFAULT_PLUGIN_IMAGE,
   MAX_WAIT_SLICE_S,
 } from "../src/resources/sandboxes/options.js";
+import { nextWait, READ_EVERY_BYTES } from "../src/resources/sandboxes/output.js";
 
 function json(data: unknown) {
   return new Response(JSON.stringify({ status: "success", data, op_time_us: 1 }), {
@@ -124,6 +125,110 @@ function fakePlugin({
     if (url.endsWith("/commands/c1") && init.method === "GET") return json(state());
     return undefined;
   });
+}
+
+const PATTERN = new TextEncoder().encode("aé€😀z");
+
+const text = (from: number, to: number) =>
+  Uint8Array.from({ length: to - from }, (_, i) => PATTERN[(from + i) % PATTERN.length] as number);
+
+/**
+ * A sandbox plugin from 1.4.0 on that runs one command, `c1`. The command
+ * writes `bytes` bytes to `stream` at `bytesPerS` on the fake clock, and exits
+ * when it has written them all. The other stream stays empty. A request that
+ * holds the plugin moves the clock as `fakePlugin` does.
+ *
+ * Unread output stops at `ceiling`: the command then writes nothing more until
+ * a release. A finite `page` stands for a log on a volume, so no ceiling
+ * applies there, and a JSON read sends at most one page. A raw read sends one
+ * page too while the command runs, and the rest at once after it exits.
+ *
+ * `gone()` says whether the record is gone, through `forget` or a delete.
+ */
+function releasingPlugin({
+  bytes,
+  bytesPerS,
+  ceiling = Number.POSITIVE_INFINITY,
+  page = Number.POSITIVE_INFINITY,
+  stream = "stdout",
+}: {
+  bytes: number;
+  bytesPerS: number;
+  ceiling?: number;
+  page?: number;
+  stream?: "stdout" | "stderr";
+}) {
+  let written = 0;
+  let released = 0;
+  let exited = false;
+  let gone = false;
+  const hold = (seconds: number) => {
+    if (exited) return;
+    const now = Date.now();
+    const room = Math.min(bytes, released + ceiling) - written;
+    const wrote = Math.min(room, Math.floor(bytesPerS * seconds));
+    written += wrote;
+    exited = written === bytes;
+    vi.setSystemTime(exited ? now + (wrote / bytesPerS) * 1000 : now + seconds * 1000);
+  };
+  const state = () => ({
+    uuid: "c1",
+    cmdline: "x",
+    cwd: null,
+    env: null,
+    pty: false,
+    duration_ms: 1,
+    exitcode: exited ? 0 : null,
+    capped: !exited && written - released >= ceiling,
+  });
+  const logs = () => {
+    const held = Buffer.from(text(released, Math.min(written, released + page)));
+    const full = { text: held.toString("base64"), available: written, first: released };
+    const empty = { text: "", available: 0, first: 0 };
+    const [out, err] = stream === "stdout" ? [full, empty] : [empty, full];
+    return {
+      stdout: out.text,
+      stderr: err.text,
+      stdout_available: out.available,
+      stderr_available: err.available,
+      stdout_first: out.first,
+      stderr_first: err.first,
+    };
+  };
+
+  const fake = mock((url, init) => {
+    if (!url.includes("/plugins/")) return undefined;
+    if (gone && url.includes("/commands/c1")) return error(404, "No such command");
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    if (url.endsWith("/commands") && init.method === "POST") {
+      hold(body.req_timeout_s ?? 0);
+      const answer = logs();
+      gone = exited && body.forget === true && released + page >= written;
+      return json({ ...state(), logs: answer });
+    }
+    if (url.endsWith("/wait_timeout")) {
+      hold(body.timeout_s);
+      return exited ? json(null) : error(408, "Timed out");
+    }
+    if (url.endsWith("/logs/release")) {
+      if (!exited) released = Math.max(released, Math.min(written, body[stream] ?? 0));
+      return json(null);
+    }
+    if (url.endsWith(`/logs/raw/${stream}`)) {
+      const from = Number(/bytes=(\d+)-/.exec(new Headers(init.headers).get("range") ?? "")?.[1]);
+      if (from < released || from >= written) return error(416, "Range not satisfiable");
+      const to = exited ? written : Math.min(written, from + page);
+      return new Response(text(from, to), { status: 206 });
+    }
+    if (url.endsWith("/logs")) return json(logs());
+    if (url.endsWith("/commands/c1") && init.method === "DELETE") {
+      gone = true;
+      return json(null);
+    }
+    if (url.endsWith("/commands/c1")) return json(state());
+    return undefined;
+  });
+  return { ...fake, gone: () => gone };
 }
 
 test("1. the caller's own sandbox plugin entry is kept, not duplicated", async () => {
@@ -422,6 +527,20 @@ test.each([
     exitcode: null,
   },
   {
+    what: "exits just before the timeout, with `keep`",
+    exitsAfterS: 7,
+    opts: { timeoutSeconds: 10, keep: true },
+    requests: [["POST", 10]],
+    exitcode: 0,
+  },
+  {
+    what: "times out soon after the first slice",
+    exitsAfterS: 600,
+    opts: { timeoutSeconds: 30 },
+    requests: [["POST", 25], ["POST", 5], ["GET"], ["GET"]],
+    exitcode: null,
+  },
+  {
     what: "times out past one slice",
     exitsAfterS: 600,
     opts: { timeoutSeconds: 120 },
@@ -466,23 +585,26 @@ test.each([
     expect(
       calls.map((c) => [c.method, ...(held(c.body) === undefined ? [] : [held(c.body)])]),
     ).toEqual(requests);
-    // Every start closes stdin, the plain one too. `forget` rides on every
-    // start that holds the request, and only there, because the plugin answers
-    // 400 to it on a plain start. It does nothing on a timeout, so the record
-    // of a timed-out command survives, as `requests` shows: no `DELETE` follows
-    // an `exitcode: null`.
+    // Every start closes stdin, the plain one too. Without `keep`, `forget`
+    // rides on every start that holds the request, and only there, because the
+    // plugin answers 400 to it on a plain start. It does nothing on a timeout,
+    // so the record of a timed-out command survives, as `requests` shows: no
+    // `DELETE` follows an `exitcode: null`.
     const start = calls[0]?.body;
     expect(start?.stdin_eof).toBe(true);
-    expect(start?.forget).toBe(held(start) === undefined ? undefined : true);
+    expect(start?.forget).toBe(held(start) === undefined || opts.keep ? undefined : true);
   },
 );
 
-test("6b. `keep` leaves the record: no `forget` on the start and no delete after", async () => {
+test.each([
+  { plugin: "1.3.0", fake: () => fakePlugin({ exitsAfterS: 100 }) },
+  { plugin: "1.4.0", fake: () => releasingPlugin({ bytes: 100, bytesPerS: 1 }) },
+])("6b. `keep` leaves the record and all its output on plugin $plugin", async ({ fake }) => {
   vi.useFakeTimers();
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const { calls, fetchImpl } = fakePlugin({ exitsAfterS: 100 });
+  const { calls, fetchImpl } = fake();
   const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: fetchImpl });
   const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
   calls.length = 0;
@@ -491,6 +613,7 @@ test("6b. `keep` leaves the record: no `forget` on the start and no delete after
 
   expect(calls[0]?.body).not.toHaveProperty("forget");
   expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+  expect(calls.some((c) => c.url.endsWith("/logs/release"))).toBe(false);
 });
 
 test("6c. a plugin that ignores `req_timeout_s` gets the multi-request path", async () => {
@@ -509,6 +632,162 @@ test("6c. a plugin that ignores `req_timeout_s` gets the multi-request path", as
   expect(calls.map((c) => c.method)).toEqual(["POST", "POST", "GET", "GET", "DELETE"]);
   expect(calls[0]?.body.req_timeout_s).toBe(MAX_WAIT_SLICE_S);
 });
+
+test.each([
+  {
+    what: "fills its share of memory many times over",
+    plugin: { bytes: 1024 * 1024, bytesPerS: 64 * 1024, ceiling: 64 * 1024 },
+  },
+  {
+    what: "fills its share of memory many times over on stderr",
+    plugin: {
+      bytes: 1024 * 1024,
+      bytesPerS: 64 * 1024,
+      ceiling: 64 * 1024,
+      stream: "stderr" as const,
+    },
+  },
+  {
+    what: "writes more than one page to a volume before the start answers",
+    plugin: { bytes: 256 * 1024, bytesPerS: 64 * 1024, page: 64 * 1024 },
+  },
+  {
+    what: "writes more than one page to a volume and runs past one slice",
+    plugin: { bytes: 1024 * 1024, bytesPerS: 16 * 1024, page: 64 * 1024 },
+  },
+  {
+    what: "fills its share of memory with a timeout shorter than one slice",
+    plugin: { bytes: 128 * 1024, bytesPerS: 64 * 1024, ceiling: 64 * 1024 },
+    timeoutSeconds: 30,
+  },
+  {
+    what: "fills its share of memory in the last wait before the timeout",
+    plugin: { bytes: 66 * 1024, bytesPerS: 1024, ceiling: 64 * 1024 },
+    timeoutSeconds: 100,
+  },
+])(
+  "6d. `exec` returns all the output of a command that $what",
+  async ({ plugin, timeoutSeconds = 600 }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { calls, fetchImpl, gone } = releasingPlugin(plugin);
+    const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: fetchImpl });
+    const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+    calls.length = 0;
+
+    // Without a release the command never exits. The timeout makes such a
+    // regression fail on the assertions below, and not hang the suite.
+    const res = await sb.exec("x", { timeoutSeconds });
+
+    const stream = plugin.stream ?? "stdout";
+    expect(res.exitcode).toBe(0);
+    expect(res[stream]).toBe(new TextDecoder().decode(text(0, plugin.bytes)));
+    // The plugin ignores `forget` on an answer that leaves output out, so a
+    // record that `exec` does not delete stays in the sandbox.
+    expect(gone()).toBe(true);
+    for (const call of calls) expect(held(call.body) ?? 0).toBeLessThanOrEqual(MAX_WAIT_SLICE_S);
+  },
+);
+
+test("6e. a request that fails while `exec` waits leaves the output in the record", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { fetchImpl } = releasingPlugin({ bytes: 1000, bytesPerS: 1 });
+  let waits = 0;
+  const failing = (url: unknown, init: unknown) =>
+    String(url).endsWith("/wait_timeout") && ++waits === 3
+      ? Promise.resolve(error(502, "Bad gateway"))
+      : fetchImpl(url, init);
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: failing as never });
+  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+
+  await expect(sb.exec("x")).rejects.toMatchObject({ kind: "http", status: 502 });
+
+  const { stdout, stdout_first, stdout_available } = await sb.command("c1").logs();
+  expect(stdout_first).toBe(0);
+  expect(stdout).toBe(new TextDecoder().decode(text(0, stdout_available)));
+});
+
+test("6f. `exec` releases much output before the command is at its limit", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { calls, fetchImpl } = releasingPlugin({ bytes: 1024 * 1024, bytesPerS: 8 * 1024 });
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: fetchImpl });
+  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+
+  await expect(sb.exec("x")).resolves.toMatchObject({ exitcode: 0 });
+  expect(calls.some((c) => c.url.endsWith("/logs/release"))).toBe(true);
+});
+
+test("6g. `exec` pauses between reads while other commands fill the limit of the sandbox", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { calls, fetchImpl } = releasingPlugin({ bytes: 1, bytesPerS: 1, ceiling: 0 });
+  const bounded = (url: unknown, init: unknown) =>
+    calls.length < 100 ? fetchImpl(url, init) : Promise.reject(new Error("too many requests"));
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: bounded as never });
+  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+
+  await expect(sb.exec("x", { timeoutSeconds: 200 })).resolves.toMatchObject({ exitcode: null });
+  expect(calls.some((c) => c.url.endsWith("/logs/release"))).toBe(false);
+});
+
+// The 1.4.0 models type both fields as present, so only a runtime test sees
+// that an older plugin leaves them out.
+test("15. `logs` on a plugin before 1.4.0 says that its output starts at byte 0", async () => {
+  const { fetchImpl } = mock((url) =>
+    url.endsWith("/commands/c1/logs")
+      ? json({ stdout: "b3V0", stderr: "", stdout_available: 3, stderr_available: 0 })
+      : undefined,
+  );
+  const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch: fetchImpl });
+  const sb = await ukc.metro("fra").sandboxes.create({ image: "img" });
+
+  const logs = await sb.command("c1").logs();
+
+  expect([logs.stdout_first, logs.stderr_first]).toEqual([0, 0]);
+});
+
+test.each([
+  {
+    what: "a command that a release freed",
+    previous: 55,
+    freed: true,
+    bytes: READ_EVERY_BYTES,
+    s: 55,
+    wait: 0,
+  },
+  {
+    what: "a quiet command after a read at once",
+    previous: 0,
+    freed: false,
+    bytes: 0,
+    s: 0,
+    wait: 1,
+  },
+  { what: "a quiet command", previous: 32, freed: false, bytes: 0, s: 32, wait: MAX_WAIT_SLICE_S },
+  {
+    what: "a command that writes fast",
+    previous: 55,
+    freed: false,
+    bytes: 2 * READ_EVERY_BYTES,
+    s: 10,
+    wait: 5,
+  },
+])(
+  "16. `exec` waits $wait s before the next read of $what",
+  ({ previous, freed, bytes, s, wait }) => {
+    expect(nextWait(previous, freed, bytes, s)).toBe(wait);
+  },
+);
 
 test("7. headers reach the create call", async () => {
   const { calls, fetchImpl } = mock();

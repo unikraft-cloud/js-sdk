@@ -12,7 +12,6 @@
 // so they share a module rather than a cycle.
 
 import { SandboxPluginApi, type models as sandboxModels } from "@unikraft/cloud-plugin-sandbox-api";
-import { decodeText } from "../../core/base64.js";
 import { readEnv } from "../../core/env.js";
 import { ApiClient, type CallOptions, UnikraftCloudError } from "../../core/http.js";
 import type { Metro, MetroEndpoint, MetroScope } from "../../core/metro.js";
@@ -49,6 +48,7 @@ import {
   withoutClientConfig,
   withSandboxPlugin,
 } from "./options.js";
+import { CollectedOutput, type LastRead, longestWait, nextWait } from "./output.js";
 import type {
   ConnectSandboxOptions,
   CreateSandboxOptions,
@@ -319,11 +319,26 @@ export class Sandbox implements AsyncDisposable {
 
   /**
    * Run a command, wait for it to exit, and return its output. One request for
-   * a command that exits within {@link MAX_WAIT_SLICE_S} seconds: the start
-   * request holds the plugin until the command exits, carries its exit code
-   * and output back, and forgets the record. A longer command continues in
-   * {@link Command.wait}, then costs the exit code and the logs together, and
-   * the delete.
+   * a command that exits in the first wait: the start request holds the plugin
+   * until the command exits, carries its exit code and output back, and forgets
+   * the record. A longer command continues in more waits, then costs the exit
+   * code and the logs together, and the delete. A wait takes at most
+   * {@link MAX_WAIT_SLICE_S} seconds. Unless you set `keep`, the first wait
+   * ends at least 5 seconds before `timeoutSeconds` runs out, or halfway to it
+   * for a timeout of less than 10 seconds. A timeout of 5 seconds or less has
+   * one wait. On a plugin from 1.4.0 on, the same limits apply to each later
+   * wait, for the time that is left.
+   *
+   * A sandbox plugin holds only so much unread output for each command (16 MiB
+   * at most), and a command whose unread output fills that share waits until a
+   * client releases some. On a plugin from 1.4.0 on, `exec` reads the output
+   * of a longer command after each wait. It releases the output when there is
+   * much of it or when the command waits for a release, so the command
+   * continues. A command that fills its share during a wait writes nothing more
+   * until that wait ends. `exec` holds all the output in memory. If it rejects
+   * after the first wait, the output that it released is lost, and the record
+   * has the rest. On an older plugin, a command that fills its share does not
+   * exit, and `exec` returns only when `timeoutSeconds` runs out.
    *
    * A `timeoutSeconds` that runs out is not an error: you get the output so far
    * and `exitcode: null`, and the command is left running and addressable as
@@ -344,7 +359,7 @@ export class Sandbox implements AsyncDisposable {
    * const { stdout } = await sandbox.exec("ls", { cwd: "/tmp" });
    */
   async exec(cmd: string, opts: ExecOptions = {}): Promise<ExecResult> {
-    const { keep, timeoutSeconds, cwd, env, ...rest } = opts;
+    const { keep = false, timeoutSeconds, cwd, env, ...rest } = opts;
     const call = callOptions(rest);
     const deadline = timeoutSeconds === undefined ? undefined : Date.now() + timeoutSeconds * 1000;
     const request: sandboxModels.RunCommandRequest = {
@@ -357,62 +372,92 @@ export class Sandbox implements AsyncDisposable {
       stdin_eof: true,
     };
 
-    const started = await this.#startBlocking(request, deadline, keep ?? false, call);
-
-    // The one-request path answered. The record is already forgotten when the
-    // command exited, and a timeout that is also the caller's deadline leaves
-    // nothing more to ask.
-    if (started?.logs !== undefined) {
-      const timedOut = started.exitcode === null;
-      if (!timedOut || (deadline !== undefined && secondsUntil(deadline) <= 0)) {
-        return {
-          uuid: started.uuid,
-          stdout: decodeText(started.logs.stdout),
-          stderr: decodeText(started.logs.stderr),
-          exitcode: started.exitcode,
-        };
-      }
-    }
-
+    const startedAt = Date.now();
+    const started = await this.#startBlocking(request, deadline, keep, call);
     const command =
       started === undefined
         ? await this.#startPlain(request, call)
         : new Command(this, started.uuid);
+    const output = new CollectedOutput(command);
 
-    await command.wait({
-      ...(deadline === undefined ? {} : { timeoutSeconds: secondsUntil(deadline) }),
-      ...call,
-    });
+    // The one-request path answered. A command that exited is complete, and a
+    // timeout that is also the caller's deadline leaves nothing more to ask.
+    let read: LastRead = { capped: false, bytes: 0, seconds: 0 };
+    if (started?.logs !== undefined) {
+      const { bytes, cut } = await output.collect(started.logs, call);
+      if (started.exitcode !== null) {
+        const result = output.result(started.exitcode);
+        // The plugin ignores `forget` when its answer leaves output out, so
+        // that the rest stays readable. `collect` has read the rest, so the
+        // record goes here.
+        if (cut && !keep) await command.delete(call);
+        return result;
+      }
+      if (deadline !== undefined && secondsUntil(deadline) <= 0) {
+        return output.result(null);
+      }
+      read = { capped: started.capped, bytes, seconds: (Date.now() - startedAt) / 1000 };
+    }
+
+    // Only a plugin from 1.4.0 on says where a stream starts, and only such a
+    // plugin can release output. `keep` asks for all the output in the record,
+    // so `exec` does not release it then.
+    if (!keep && started?.logs?.stdout_first !== undefined) {
+      await this.#follow(output, command, read, deadline, call);
+    } else {
+      await command.wait({
+        ...(deadline === undefined ? {} : { timeoutSeconds: secondsUntil(deadline) }),
+        ...call,
+      });
+    }
     // Two reads of unrelated state, so they go together: one round trip
     // instead of two, on the path a caller times.
-    const [state, logs] = await Promise.all([command.inspect(call), command.logs(call)]);
-    const finished = state.exitcode !== null;
-    if (!keep && finished) await command.delete(call);
-
-    return {
-      uuid: command.uuid,
-      stdout: logs.stdout,
-      stderr: logs.stderr,
-      exitcode: state.exitcode,
-    };
+    const [state, logs] = await Promise.all([
+      command.inspect(call),
+      this.api.commands.getCommandLogs(command.uuid, call),
+    ]);
+    await output.collect(unwrap(logs), call);
+    const result = output.result(state.exitcode);
+    if (!keep && state.exitcode !== null) await command.delete(call);
+    return result;
   }
 
-  /**
-   * Start a command and hold the request until it exits or the first wait slice
-   * ends. The slice is the caller's whole timeout when that is shorter. A
-   * deadline that has already passed sends nothing and reports no start, so the
-   * plain path polls once, as `timeoutSeconds: 0` asks.
-   */
+  async #follow(
+    output: CollectedOutput,
+    command: Command,
+    read: LastRead,
+    deadline: number | undefined,
+    call: CallOptions,
+  ): Promise<void> {
+    let { capped, bytes, seconds } = read;
+    let wait = seconds;
+    let readAt = Date.now();
+    for (;;) {
+      const due = output.releaseDue(capped);
+      if (due) await output.release(call);
+      wait = nextWait(wait, capped && due, bytes, seconds);
+      if (deadline !== undefined) wait = Math.min(wait, longestWait(secondsUntil(deadline)));
+      if (await command.waitSlice(wait, call)) return;
+      if (deadline !== undefined && secondsUntil(deadline) <= 0) return;
+      const [state, logs] = await Promise.all([
+        command.inspect(call),
+        this.api.commands.getCommandLogs(command.uuid, call),
+      ]);
+      ({ bytes } = await output.collect(unwrap(logs), call));
+      capped = state.capped;
+      seconds = (Date.now() - readAt) / 1000;
+      readAt = Date.now();
+    }
+  }
+
   async #startBlocking(
     request: sandboxModels.RunCommandRequest,
     deadline: number | undefined,
     keep: boolean,
     call: CallOptions,
   ): Promise<sandboxModels.RunCommandData | undefined> {
-    const slice =
-      deadline === undefined
-        ? MAX_WAIT_SLICE_S
-        : Math.min(MAX_WAIT_SLICE_S, secondsUntil(deadline));
+    const left = deadline === undefined ? Number.POSITIVE_INFINITY : secondsUntil(deadline);
+    const slice = keep ? Math.min(MAX_WAIT_SLICE_S, left) : longestWait(left);
     if (slice <= 0) return undefined;
     return this.#run(
       {
