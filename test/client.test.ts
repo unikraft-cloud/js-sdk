@@ -225,6 +225,47 @@ describe("a client pinned to one metro", () => {
     });
   });
 
+  it.each([
+    {
+      what: "waits for the plugin of an instance that stopped, because it can start again",
+      entry: { uuid: "u1", name: "n1", state: "stopped" },
+      opts: {},
+      message: undefined,
+      methods: ["POST", "GET"],
+    },
+    {
+      what: "rejects when the instance stopped and `ready` is false",
+      entry: { uuid: "u1", name: "n1", state: "stopped" },
+      opts: { ready: false, bootTimeoutSeconds: 30 } as const,
+      message: /u1, which is "stopped"\. The instance still exists\. .*get\(\{ uuid: "u1" \}\)/,
+      methods: ["POST"],
+    },
+    {
+      what: "rejects when the platform made no instance",
+      entry: { message: "Name taken", error: 9 },
+      opts: {},
+      message: /^Name taken$/,
+      methods: ["POST"],
+    },
+  ])("a sandbox create $what", async ({ entry, opts, message, methods }) => {
+    const { fetch, calls } = fakeFetch([
+      { body: { status: "success", data: { instances: [{ status: "error", ...entry }] } } },
+      { body: { status: "success" } },
+    ]);
+    const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch });
+
+    const created = ukc.metro("fra").sandboxes.create({ template: { uuid: "t1" } }, opts);
+    if (message === undefined) {
+      await expect(created).resolves.toMatchObject({ uuid: "u1", metro: "fra" });
+    } else {
+      const err = await created.catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(UnikraftCloudError);
+      expect(err).toMatchObject({ kind: "http" });
+      expect((err as Error).message).toMatch(message);
+    }
+    expect(calls.map((call) => call.init?.method)).toEqual(methods);
+  });
+
   it("auto-paginates list() across pages", async () => {
     const first = Array.from({ length: 100 }, (_, n) => ({ uuid: `u${n}`, name: `i${n}` }));
     const second = [{ uuid: "u100", name: "i100" }];
@@ -960,6 +1001,27 @@ describe("updating a resource", () => {
       { name: "web", prop: "memory_mb", op: "set", value: 512 },
       { name: "web", prop: "vcpus", op: "set", value: 2 },
     ]);
+  });
+
+  it("throws when the platform refuses only a later change", async () => {
+    const { fetch } = fakeFetch([
+      {
+        body: {
+          status: "partial_success",
+          data: {
+            instances: [
+              { status: "success", uuid: "u1" },
+              { status: "error", uuid: "u1", message: "Invalid vcpus", error: 3 },
+            ],
+          },
+        },
+      },
+    ]);
+    const ukc = new UnikraftCloud({ token: "t", metro: "fra", fetch });
+
+    await expect(
+      ukc.instances.get({ name: "web" }).update({ memory_mb: 512, vcpus: 200 }),
+    ).rejects.toMatchObject({ kind: "http", message: "Invalid vcpus" });
   });
 
   it("reads `null` as removing the whole property, and skips `undefined`", async () => {

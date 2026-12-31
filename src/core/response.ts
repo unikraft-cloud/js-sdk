@@ -104,7 +104,8 @@ export function unwrap<T>(res: Envelope<T>): T {
 /**
  * Unwrap an envelope and return the first element of one of its list fields,
  * throwing a descriptive error if the list is empty. Most single-resource
- * operations return the resource inside a singleton array.
+ * operations return the resource inside a singleton array. An element that
+ * reports its own failure throws too, whatever the envelope's status is.
  */
 export function unwrapFirst<T, K extends keyof T>(
   res: Envelope<T>,
@@ -117,7 +118,31 @@ export function unwrapFirst<T, K extends keyof T>(
   if (first === undefined) {
     throw new UnikraftCloudError(`${what} not found`, { kind: "http", status: 404, body: res });
   }
+  assertNoFailure([first], what, res);
   return first as never;
+}
+
+/**
+ * If an instance stops while a create waits for `running`, the platform
+ * answers the create with "success". Only the entry says "error", with no
+ * message and no code.
+ */
+export function assertNoFailure(entries: unknown[], what: string, res: Envelope<unknown>): void {
+  const failed = entries.find(isFailure);
+  if (failed === undefined) return;
+  const { uuid, state } = failed as ResultEntry & { uuid?: string; state?: string };
+  const subject = uuid === undefined || what.includes(uuid) ? what : `${what} ${uuid}`;
+  throw new UnikraftCloudError(
+    failed.message ??
+      `The platform reported an error for ${subject}${
+        state === undefined ? "" : `, which is "${state}"`
+      }`,
+    {
+      kind: "http",
+      status: failed.error === undefined ? undefined : ENTRY_ERROR_STATUS.get(failed.error),
+      body: res,
+    },
+  );
 }
 
 /**
